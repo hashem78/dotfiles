@@ -35,3 +35,9 @@ TERM = "alacritty-direct"
 import = [
   "~/.config/alacritty/catppuccin-mocha.toml"
 ]
+
+[terminal]
+
+[terminal.shell]
+program = "/bin/zsh"
+args = ["-l"]
