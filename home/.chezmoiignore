@@ -12,11 +12,13 @@
 # Each OS gets only its own scheduler and app config.
 {{ if ne .chezmoi.os "linux" }}
 .config/systemd
+.config/kitty/linux.conf
 {{ end }}
 {{ if ne .chezmoi.os "darwin" }}
 Library
 .zprofile
 .config/aerospace
+.config/kitty/macos.conf
 .config/karabiner
 .config/ai/skills/mirroring-android-screen-to-mac
 {{ end }}

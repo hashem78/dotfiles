@@ -18,6 +18,7 @@ It asks for the sudo password once, at the start, and then runs alone. At the en
 - installs the system packages, makes zsh the login shell, and keeps user services running after logout;
 - installs every tool in `mise/config.toml` at its pinned version, with the checksum from `mise/mise.lock`;
 - copies any file it is about to replace to `~/.local/state/dotfiles-backup/`, then links the dotfiles;
+- installs the newest kitty, with its launcher entry, and the font;
 - installs Claude Code, its plugins, the tmux plugins, and the Neovim plugins, language tools and parsers;
 - checks the result, and exits non-zero with a list when anything is missing.
 
@@ -34,7 +35,7 @@ Run `./bootstrap.sh` again at any time. It repairs what is broken and leaves the
 | Neovim plugins | `nvim-pack-lock.json` |
 | tmux plugins | `home/dot_config/tmux/plugins.lock` |
 
-Not pinned: Ubuntu packages, Rust stable, the Claude Code plugins, and Claude Code itself, which follows its stable
+Not pinned: kitty (a re-run of `bootstrap.sh` updates it), Ubuntu packages, Rust stable, the Claude Code plugins, and Claude Code itself, which follows its stable
 channel and updates itself.
 
 `scripts/update-pins` moves every pin to the newest release. Run the test before you commit the result:

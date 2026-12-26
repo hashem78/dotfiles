@@ -216,6 +216,41 @@ install_rust() {
 	return $rc
 }
 
+# The newest release, not a pinned one. A re-run updates it.
+install_kitty() {
+	local app="$HOME/.local/kitty.app" version current arch tmp desktop
+	if [ "$OS" = Darwin ]; then
+		[ -d /Applications/kitty.app ] || retry brew install --cask kitty
+		return
+	fi
+	current=$("$app/bin/kitty" --version 2>/dev/null | awk '{print $2}')
+	# The latest-release page redirects to its tag; the GitHub API has an hourly limit.
+	version=$(retry curl -fsSI --connect-timeout 20 -o /dev/null -w '%{redirect_url}' https://github.com/kovidgoyal/kitty/releases/latest |
+		sed -n 's#.*/tag/v##p')
+	if [ -z "$version" ]; then
+		[ -n "$current" ] && warn "could not look up the newest kitty; keeping $current"
+		[ -n "$current" ]
+		return
+	fi
+	if [ "$current" != "$version" ]; then
+		case "$(uname -m)" in x86_64) arch=x86_64 ;; *) arch=arm64 ;; esac
+		log "installing kitty $version"
+		tmp=$(mktemp -d "$HOME/.local/kitty.XXXXXX") &&
+			download "https://github.com/kovidgoyal/kitty/releases/download/v$version/kitty-$version-$arch.txz" "$tmp/kitty.txz" &&
+			mkdir "$tmp/app" && tar -xJf "$tmp/kitty.txz" -C "$tmp/app" && "$tmp/app/bin/kitty" --version >/dev/null &&
+			rm -rf "$app" && mv "$tmp/app" "$app" || { rm -rf "$tmp"; return 1; }
+		rm -rf "$tmp"
+	fi
+	mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications" &&
+		ln -sfn "$app/bin/kitty" "$HOME/.local/bin/kitty" && ln -sfn "$app/bin/kitten" "$HOME/.local/bin/kitten" || return 1
+	# The desktop session does not have ~/.local/bin on PATH before the next login.
+	for desktop in kitty.desktop kitty-open.desktop; do
+		sed -e "s#^Icon=kitty#Icon=$app/share/icons/hicolor/256x256/apps/kitty.png#" \
+			-e "s#Exec=kitty#Exec=$app/bin/kitty#" \
+			"$app/share/applications/$desktop" >"$HOME/.local/share/applications/$desktop" || return 1
+	done
+}
+
 # kitty sets TERM=xterm-kitty. A host without that entry makes tmux refuse to attach
 # with "missing or unsuitable terminal: xterm-kitty".
 install_kitty_terminfo() {
@@ -263,6 +298,14 @@ install_claude_plugins() {
 }
 
 # --- shared AI config sync -------------------------------------------------
+# dotfiles-sync commits and rebases, and git refuses both without an identity. For this
+# clone only; a global identity, where there is one, wins.
+set_repo_identity() {
+	[ -d "$DOTFILES/.git" ] || return 0
+	git -C "$DOTFILES" config user.email >/dev/null || git -C "$DOTFILES" config user.email hashem.olayano@gmail.com
+	git -C "$DOTFILES" config user.name >/dev/null || git -C "$DOTFILES" config user.name "Hashem Alayan"
+}
+
 launchd_loaded() { launchctl print "gui/$(id -u)/$1" >/dev/null 2>&1; }
 
 load_launchd_agent() {
@@ -338,6 +381,7 @@ verify() {
 	[ -z "$(cd "$HOME" && mise ls --missing 2>/dev/null)" ] || missing+=("mise tools: $(cd "$HOME" && mise ls --missing | awk '{print $1}' | tr '\n' ' ')")
 	{ have magick || { have convert && have identify; }; } || missing+=(imagemagick)
 	ffmpeg_has_h264 || missing+=("ffmpeg with libx264")
+	if [ "$OS" = Darwin ]; then [ -d /Applications/kitty.app ]; else kitty --version >/dev/null 2>&1; fi || missing+=(kitty)
 	infocmp xterm-kitty >/dev/null 2>&1 || missing+=("xterm-kitty terminal entry")
 	case "$(login_shell)" in */zsh) ;; *) missing+=("zsh as login shell") ;; esac
 	[ "$OS" = Darwin ] || fc-list 2>/dev/null | grep 'JetBrainsMono Nerd Font Mono' >/dev/null || missing+=("JetBrainsMono Nerd Font")
@@ -395,6 +439,7 @@ main() {
 	step "pinned tools" install_tools
 	step "dotfiles" apply_dotfiles
 	step "font" install_font
+	step "kitty" install_kitty
 	step "kitty terminal entry" install_kitty_terminfo
 	step "ffmpeg" install_ffmpeg
 	step "pyright" install_pyright
@@ -403,6 +448,7 @@ main() {
 	step "Claude Code plugins" install_claude_plugins
 	step "tmux plugins" install_tmux_plugins
 	step "Neovim" install_neovim_tools
+	step "git identity for the sync" set_repo_identity
 	step "sync timer" enable_sync_timer
 
 	if verify && [ ${#FAILED[@]} -eq 0 ]; then
