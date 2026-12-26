@@ -13,8 +13,7 @@ local function workspace_data_dir(root_dir)
 end
 
 -- A JDK for Gradle import and the JavaSE runtime.
--- macOS: resolve via java_home. Otherwise JAVA_HOME, the mise install, then the
--- distro packages.
+-- macOS: resolve via java_home. Otherwise the mise install, then the distro packages.
 local function jdk_home(version)
 	if vim.fn.has("mac") == 1 and vim.fn.executable("/usr/libexec/java_home") == 1 then
 		local out = vim.fn.system({ "/usr/libexec/java_home", "-v", tostring(version) })
@@ -28,9 +27,6 @@ local function jdk_home(version)
 		string.format("/usr/lib/jvm/java-%s-openjdk-amd64", version),
 		string.format("/usr/lib/jvm/java-%s-openjdk-arm64", version),
 	}
-	if os.getenv("JAVA_HOME") then
-		table.insert(candidates, 1, os.getenv("JAVA_HOME"))
-	end
 	for _, home in ipairs(candidates) do
 		if vim.uv.fs_stat(home .. "/bin/java") then
 			return home
@@ -45,12 +41,16 @@ local function attach_jdtls()
 		return
 	end
 
-	local lombok_jar = vim.fn.expand("$MASON/packages/jdtls/lombok.jar")
+	local lombok_jar = vim.fn.glob("~/.local/share/mise/installs/http-lombok/latest/lombok-*.jar")
 	local java_home = jdk_home(21)
+	local server_home = jdk_home(25) -- jdtls 1.64 and newer do not start on 21
 
 	local runtimes = {}
 	if java_home then
 		table.insert(runtimes, { name = "JavaSE-21", path = java_home, default = true })
+	end
+	if server_home then
+		table.insert(runtimes, { name = "JavaSE-25", path = server_home })
 	end
 
 	-- vim.lsp.config.jdtls returns the resolved base config (from
@@ -58,6 +58,8 @@ local function attach_jdtls()
 	local config = vim.tbl_extend("force", vim.lsp.config.jdtls, {
 		cmd = {
 			"jdtls",
+			"--java-executable",
+			(server_home or "") .. "/bin/java",
 			string.format("--jvm-arg=-javaagent:%s", lombok_jar),
 			"-data",
 			workspace_data_dir(root_dir),

@@ -45,15 +45,28 @@ for _, server_name in ipairs(servers) do
 end
 
 -- mason: must set up mason first, then mason-lspconfig (with nvim-lspconfig on
--- rtp), then the tool installer.
-require("mason").setup()
+-- rtp), then the tool installer. The registry tag pins the version of every tool.
+-- jdtls comes from mise.
+local tools = {
+	"lua-language-server",
+	"pyright",
+	"ruff",
+	"typescript-language-server",
+	"google-java-format",
+	"stylua",
+	"prettier",
+	"black",
+	"isort",
+}
+vim.g.provision_tools = tools -- scripts/nvim-provision.lua waits for these
+require("mason").setup({
+	registries = { "github:mason-org/mason-registry@2026-12-26-naval-bonsai" },
+})
 require("mason-lspconfig").setup({
 	automatic_enable = false, -- we call vim.lsp.enable ourselves above
 	ensure_installed = {},
 })
 require("mason-tool-installer").setup({
-	ensure_installed = vim.list_extend(
-		vim.deepcopy(servers),
-		{ "jdtls", "google-java-format", "stylua", "prettier", "black", "isort" }
-	),
+	ensure_installed = tools,
+	run_on_start = not vim.env.PROVISION_CHECK,
 })

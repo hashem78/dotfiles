@@ -1,93 +1,107 @@
 #!/usr/bin/env bash
-# Verify bootstrap.sh end to end on a clean Ubuntu 24.04 container.
+# Prove the install end to end on a clean Ubuntu 24.04 with systemd running.
 #
-#   ./test/bootstrap-in-docker.sh            # run, streaming output
-#   ./test/bootstrap-in-docker.sh --quiet    # log to /tmp only, print the summary
+#   ./test/bootstrap-in-docker.sh          # stream everything
+#   ./test/bootstrap-in-docker.sh --quiet  # only the checks
 #
-# The repo is copied in, so the clone itself is not tested. A container shares the
-# kernel of its host and has no systemd, so neither the kernel nor the sync timer
-# is tested here.
+# The container clones this working tree, uncommitted changes included, through
+# install.sh. It shares the kernel of its host, so the kernel is not tested here.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMAGE=public.ecr.aws/ubuntu/ubuntu:24.04
-NAME=bootstrap-test
-LOG=/tmp/bootstrap-test.log
+NAME="dotfiles-test-$$"
+LOG="${LOG:-/tmp/$NAME.log}"
+work=$(mktemp -d) && chmod 755 "$work"
+trap 'docker rm -f "$NAME" >/dev/null 2>&1; rm -rf "$work"' EXIT
 
-inner() {
-	cat <<'INNER'
-set -uo pipefail
-echo "### baseline packages a real machine would already have"
+mkdir "$work/src"
+git -C "$REPO" ls-files -z --cached --others --exclude-standard |
+	(cd "$REPO" && while IFS= read -r -d '' f; do [ -e "$f" ] && printf '%s\0' "$f"; done | tar -c --no-recursion --null -T -) | tar -x -C "$work/src"
+
+cat >"$work/setup.sh" <<'IN'
+set -e
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq && apt-get install -y -qq sudo git curl ca-certificates procps locales >/dev/null 2>&1
-. /etc/os-release && echo "  $PRETTY_NAME, $(uname -m), kernel $(uname -r) (the host's)"
-
 useradd -m -s /bin/bash tester
 echo 'tester ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/tester
-chmod 0440 /etc/sudoers.d/tester
-cp -a /mnt/dotfiles /home/tester/dotfiles
-rm -rf /home/tester/dotfiles/.git
-chown -R tester:tester /home/tester
+git config --system user.name t; git config --system user.email t@example.com; git config --system init.defaultBranch main
+git config --system --add safe.directory '*'
+cp -r /in/src /srv/src && cd /srv/src && git init -q && git add -A && git commit -qm base
+git clone -q --bare /srv/src /srv/remote.git
+chown -R tester /srv/remote.git /srv/src
+echo 'my own zshrc' >/home/tester/.zshrc && chown tester /home/tester/.zshrc
+IN
 
-echo "### running bootstrap.sh as an unprivileged user"
-su - tester -c 'cd ~/dotfiles && ./bootstrap.sh'
-rc=$?
-echo "### bootstrap exit code: $rc"
+cat >"$work/checks.sh" <<'IN'
+fails=0
+check() { if (eval "$2") >/tmp/check.log 2>&1; then echo "CHECK ok    $1"; else echo "CHECK FAIL  $1"; tail -15 /tmp/check.log | sed 's/^/        /'; fails=$((fails + 1)); fi; }
+export DOTFILES_REMOTE=file:///srv/remote.git
+B="$HOME/dotfiles/bootstrap.sh"
+export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"
+. /etc/os-release; echo "INFO $PRETTY_NAME, $(uname -m), kernel $(uname -r)"
 
-echo "### independent verification"
-su - tester -c 'cd ~/dotfiles && ./bootstrap.sh --verify-only' || true
+echo "INFO interrupted first run"
+(setsid bash /in/src/install.sh >/tmp/run0.log 2>&1 & echo $! >/tmp/pid; wait) &
+for i in $(seq 600); do grep -q 'installing the pinned tools' /tmp/run0.log 2>/dev/null && break; sleep 0.5; done
+sleep 2; kill -9 -- "-$(cat /tmp/pid)"; wait 2>/dev/null
+check "the half-done machine is reported as such" '! "$B" --verify-only'
 
-echo "### are the dotfiles linked?"
-su - tester -c '
-for p in .zshrc .zshenv .config/nvim/init.lua .config/tmux/tmux.conf .config/mise/config.toml .local/scripts/tmux-sessionizer .local/scripts/ai-fan-out .config/ai/skills/asd-ste100/SKILL.md .config/kitty/kitty.conf .claude/settings.json .codex/config.toml .config/ai/workspace-skills/placements; do
-  if [ -L "$HOME/$p" ]; then printf "  LINK %-40s -> %s\n" "$p" "$(readlink "$HOME/$p")"
-  elif [ -f "$HOME/$p" ]; then printf "  FILE %-40s\n" "$p"
-  else printf "  MISS %-40s\n" "$p"; fi
-done'
+echo "INFO one-line install"
+s=$SECONDS; bash /in/src/install.sh; rc=$?
+echo "INFO install took $((SECONDS - s)) seconds"
+check "install exits 0" "[ $rc = 0 ]"
+check "verify passes" '"$B" --verify-only'
+check "the old .zshrc was kept" 'grep -r "my own zshrc" ~/.local/state/dotfiles-backup'
+check ".zshrc is linked" '[ "$(readlink ~/.zshrc)" = ~/dotfiles/home/dot_zshrc ]'
+check "a login shell finds every tool" 'out=$(zsh -lic "for t in nvim rg bat eza fd fzf lazygit gh node java uv claude codex cargo jdtls; do command -v \$t >/dev/null || echo MISSING \$t; done; nvim --version && codex --version && claude --version && java -version && jdtls --help" 2>&1); echo "$out"; ! grep -E "MISSING|rror" <<<"$out"'
+check "skills reach both agents" '[ -L ~/.claude/skills/asd-ste100 ] && [ -f ~/.codex/skills/asd-ste100/SKILL.md ] && [ -s ~/.codex/AGENTS.md ]'
+check "tmux starts with the config" 'TERM=xterm-kitty tmux -L t new -d && tmux -L t show -g @plugin && tmux -L t kill-server'
+mkdir -p /tmp/j && cd /tmp/j && git init -q . && echo 'class A { int x = "s"; }' >A.java
+check "the Java server reports a type error" 'timeout 100 nvim --headless A.java -c "lua vim.wait(90000, function() return #vim.diagnostic.get(0) > 0 end, 500); print(vim.inspect(vim.tbl_map(function(d) return d.message end, vim.diagnostic.get(0))))" -c "qa!" 2>&1 | tee /dev/stderr | grep -i "cannot convert"'
+cd
 
-echo "### are skills placed for both agents?"
-su - tester -c '
-[ -L ~/.claude/skills/asd-ste100 ] && echo "  LINK claude skill" || echo "  MISS claude skill"
-[ -f ~/.codex/skills/asd-ste100/.managed-by-dotfiles ] && echo "  COPY codex skill" || echo "  MISS codex skill"
-[ -s ~/.codex/AGENTS.md ] && echo "  FILE codex AGENTS.md" || echo "  MISS codex AGENTS.md"
-[ -z "$(~/.local/scripts/ai-fan-out --quiet)" ] && echo "  QUIET second run" || echo "  NOISY second run"'
+echo "INFO sync"
+cd /srv/src && mkdir -p home/dot_config/ai/skills/probe && printf -- '---\nname: probe\ndescription: x\n---\n' >home/dot_config/ai/skills/probe/SKILL.md && git add -A && git commit -qm probe && git push -q /srv/remote.git HEAD:main; cd
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+check "the timer is active and scheduled" 'systemctl --user list-timers dotfiles-sync.timer | tee /dev/stderr | grep -q dotfiles-sync.service'
+systemctl --user start dotfiles-sync.service
+check "a pushed skill arrives through the service" '[ -L ~/.claude/skills/probe ] && [ -f ~/.codex/skills/probe/SKILL.md ] || { tail -20 ~/.local/state/dotfiles-sync.log; false; }'
 
-echo "### does zsh start and resolve tools?"
-su - tester -c 'zsh -l -i -c "for t in nvim rg bat eza fd fzf lazygit tmux node java uv claude codex; do printf \"  %-8s %s\n\" \$t \$(command -v \$t || echo MISSING); done"' 2>&1 | grep -E '^  ' || true
+echo "INFO second run, without sudo"
+sudo rm /etc/sudoers.d/tester
+s=$SECONDS; "$B" >/tmp/run2.log 2>&1; rc=$?
+echo "INFO second run took $((SECONDS - s)) seconds"
+check "a second run needs no root and exits 0" "tail -20 /tmp/run2.log; [ $rc = 0 ]"
 
-echo "### does nvim start with the config?"
-su - tester -c '$HOME/.local/share/bob/nvim-bin/nvim --headless -c "lua print(vim.version().major .. \".\" .. vim.version().minor)" -c "qa!"' 2>&1 | tail -2
+echo "INFO repair"
+rm -rf ~/.local/share/mise/installs/fd ~/.local/share/nvim/mason/packages/stylua ~/.config/tmux/plugins/tmux-yank ~/.zshenv ~/.local/share/fonts
+check "damage is found" '! "$B" --verify-only'
+check "a re-run repairs it" '"$B" && "$B" --verify-only'
 
-echo   # nvim can leave its last message without a newline
-echo "### FINAL EXIT: $rc"
-exit "$rc"
-INNER
-}
+echo "INFO bad download"
+cp -r ~/dotfiles /tmp/bad && sed -i -E 's/(linux-[a-z0-9]+\) echo )[0-9a-f]{8}/\100000000/' /tmp/bad/bootstrap.sh && rm ~/.local/bin/mise
+check "a wrong checksum fails the install and installs nothing" '! /tmp/bad/bootstrap.sh && [ ! -e ~/.local/bin/mise ]'
+check "the real script recovers" '"$B"'
 
-docker rm -f "$NAME" >/dev/null 2>&1 || true
+echo "RESULT $fails failed checks"
+[ "$fails" = 0 ]
+IN
+
 docker pull -q "$IMAGE" >/dev/null
+# systemd needs its own cgroup tree to run as process 1.
+docker run -d --name "$NAME" --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp:exec \
+	-v "$work:/in:ro" "$IMAGE" bash -c '
+	export DEBIAN_FRONTEND=noninteractive
+	apt-get update -qq && apt-get install -y -qq systemd systemd-sysv dbus-user-session libpam-systemd sudo git curl ca-certificates >/dev/null 2>&1
+	systemctl mask -q systemd-udevd systemd-networkd-wait-online apt-daily.timer apt-daily-upgrade.timer
+	bash /in/setup.sh && touch /ready && exec /sbin/init' >/dev/null
+for _ in $(seq 120); do
+	docker exec "$NAME" sh -c '[ -e /ready ] && systemctl is-system-running 2>/dev/null | grep -qE "running|degraded"' && break
+	sleep 1
+done
 
-inner >/tmp/bootstrap-test-inner.sh
-
-if [ "${1:-}" = --quiet ]; then
-	docker run --rm --name "$NAME" \
-		-v "$REPO:/mnt/dotfiles:ro" \
-		-v /tmp/bootstrap-test-inner.sh:/run.sh:ro \
-		"$IMAGE" bash /run.sh >"$LOG" 2>&1 || true
-	sed 's/\x1b\[[0-9;]*m//g' "$LOG" | grep -E '^(###|==>|!!|  )'
-	echo "full log: $LOG"
-else
-	docker run --rm --name "$NAME" \
-		-v "$REPO:/mnt/dotfiles:ro" \
-		-v /tmp/bootstrap-test-inner.sh:/run.sh:ro \
-		"$IMAGE" bash /run.sh 2>&1 | tee "$LOG" || true
-fi
-
-# The checks print their verdicts rather than exiting, so judge the run here.
-failures=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG" | grep -E '^  (MISS|NOISY)|MISSING|^### FINAL EXIT: [1-9]' || true)
-if [ -n "$failures" ] || ! grep -q '^### FINAL EXIT: 0' "$LOG"; then
-	echo "FAILED:"
-	printf '%s\n' "${failures:-no FINAL EXIT line}"
-	exit 1
-fi
-echo "PASSED"
+filter=(cat)
+[ "${1:-}" = --quiet ] && filter=(grep --line-buffered -E '^(CHECK|INFO|RESULT|        )')
+docker exec "$NAME" runuser -l tester -c 'bash /in/checks.sh' 2>&1 | tee "$LOG" | "${filter[@]}" || true
+echo "full log: $LOG"
+grep -q '^RESULT 0 failed' "$LOG"

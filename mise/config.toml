@@ -1,0 +1,44 @@
+# Every tool here is pinned, and mise.lock beside this file holds the download
+# URL and checksum of each one per platform. To update: scripts/update-pins.
+[tools]
+bat = "0.27.0"
+chezmoi = "2.75.0"
+# No macOS release binary; bootstrap installs it with Homebrew there.
+eza = { version = "0.23.5", os = ["linux"] }
+fd = "10.5.2"
+fzf = "0.76.0"
+# GitHub login; dotfiles-sync pushes with its credentials.
+gh = "2.108.0"
+# The first is the default. jdtls runs on 25 (lua/config/jdtls.lua).
+java = ["temurin-21.0.13.1+2.0.LTS", "temurin-25.0.5.1+2.0.LTS"]
+lazygit = "0.69.0"
+neovim = "0.13.0"
+node = "22.24.0"
+"npm:@openai/codex" = "0.180.0"
+python = ["3.12.16", "3.11.18", "3.10.22", "3.9.25"]
+ripgrep = "16.0.0"
+# tree-sitter-manager.nvim calls it to build parsers.
+tree-sitter = "0.27.3"
+uv = "0.14.0"
+
+# The Java language server and Lombok, which Neovim starts (lua/config/jdtls.lua).
+[tools."http:jdtls"]
+version = "1.64.0"
+url = "https://download.eclipse.org/jdtls/milestones/1.64.0/jdt-language-server-1.64.0-202612071418.tar.gz"
+checksum = "sha256:3621cbc4649c676873676bfde8bcf07bf3ed08da19e04bd98ab8aff5debdf6fd"
+bin_path = "bin"
+
+[tools."http:lombok"]
+version = "1.18.48"
+url = "https://repo1.maven.org/maven2/org/projectlombok/lombok/1.18.48/lombok-1.18.48.jar"
+checksum = "sha256:85477a4655ebb2c074a9099cfb749be454449fee564d4282610df1b85f7c508b"
+
+# The font the terminal configs name; bootstrap links it into the font directory.
+[tools."http:jetbrains-mono-nerd-font"]
+version = "3.5.1"
+url = "https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.1/JetBrainsMono.tar.xz"
+checksum = "sha256:04d5e8f903693f9dd13e16f867e994834e681eb3c72c0d337a770dcda09010cf"
+
+[settings]
+idiomatic_version_file_enable_tools = ["python"]
+lockfile = true

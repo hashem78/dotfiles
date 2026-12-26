@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+# Move every pinned version to the newest release, then lock the downloads again.
+# Changes files only; run test/bootstrap-in-docker.sh before you commit the result.
+# Neovim plugins are separate: run :lua vim.pack.update() in Neovim.
+import hashlib
+import json
+import os
+import re
+import subprocess
+import urllib.request
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+MISE = REPO / "mise/config.toml"
+BOOTSTRAP = REPO / "bootstrap.sh"
+LSP = REPO / "home/dot_config/nvim/lua/config/lsp.lua"
+TMUX = REPO / "home/dot_config/tmux/plugins.lock"
+PLATFORMS = "linux-x64,linux-arm64,macos-arm64,macos-x64"
+# Tools that stay on one release line.
+LINES = {"node": ["22"], "java": ["temurin-21", "temurin-25"], "python": ["3.12", "3.11", "3.10", "3.9"]}
+
+
+def get(url):
+    with urllib.request.urlopen(url, timeout=120) as r:
+        return r.read()
+
+
+def release_tag(repo):
+    with urllib.request.urlopen(f"https://github.com/{repo}/releases/latest", timeout=60) as r:
+        return r.url.rsplit("/", 1)[1]
+
+
+def sub(path, pattern, value):
+    text, n = re.subn(pattern, lambda m: m[1] + value + m[2], path.read_text(), flags=re.M | re.S)
+    if n != 1:
+        raise SystemExit(f"{path.name}: {n} matches for {pattern}")
+    path.write_text(text)
+
+
+def mise(*args):
+    env = {**os.environ, "MISE_GLOBAL_CONFIG_FILE": str(MISE)}
+    done = subprocess.run(["mise", *args], cwd=Path.home(), env=env, check=True, text=True, stdout=subprocess.PIPE)
+    return done.stdout.strip()
+
+
+def http_tool(name, version, url, digest):
+    head = rf'(\[tools\."http:{name}"\]\nversion = ")[^"]*(")'
+    sub(MISE, head, version)
+    sub(MISE, rf'(\[tools\."http:{name}"\]\n[^\[]*?url = ")[^"]*(")', url)
+    sub(MISE, rf'(\[tools\."http:{name}"\]\n[^\[]*?checksum = "sha256:)[^"]*(")', digest)
+
+
+def main():
+    for tool in re.findall(r'^"?([\w:@/-]+)"? = (?:"|\{|\[)', MISE.read_text().split("[tools.", 1)[0], flags=re.M):
+        versions = [mise("latest", f"{tool}@{line}") for line in LINES.get(tool, ["latest"])]
+        if len(versions) > 1:
+            sub(MISE, rf"^({tool} = \[)[^\]]*(\])", ", ".join(f'"{v}"' for v in versions))
+        else:
+            v = versions[0]
+            sub(MISE, rf'^("?{re.escape(tool)}"? = (?:\{{ version = )?")[^"]*(")', v)
+
+    base = "https://download.eclipse.org/jdtls/milestones/"
+    v = max(re.findall(r"milestones/(\d+\.\d+\.\d+)", get(base).decode()), key=lambda x: [*map(int, x.split("."))])
+    file = get(f"{base}{v}/latest.txt").decode().strip()
+    http_tool("jdtls", v, f"{base}{v}/{file}", get(f"{base}{v}/{file}.sha256").decode().split()[0])
+
+    base = "https://repo1.maven.org/maven2/org/projectlombok/lombok/"
+    v = re.search(r"<release>(.*?)<", get(base + "maven-metadata.xml").decode())[1]
+    url = f"{base}{v}/lombok-{v}.jar"
+    http_tool("lombok", v, url, hashlib.sha256(get(url)).hexdigest())
+
+    tag = release_tag("ryanoasis/nerd-fonts")
+    base = f"https://github.com/ryanoasis/nerd-fonts/releases/download/{tag}/"
+    digest = re.search(r"(\w{64})\s+JetBrainsMono\.tar\.xz", get(base + "SHA-256.txt").decode())[1]
+    http_tool("jetbrains-mono-nerd-font", tag.lstrip("v"), base + "JetBrainsMono.tar.xz", digest)
+
+    tag = release_tag("jdx/mise")
+    sums = get(f"https://github.com/jdx/mise/releases/download/{tag}/SHASUMS256.txt").decode()
+    sub(BOOTSTRAP, r"^(MISE_VERSION=)\S+($)", tag.lstrip("v"))
+    for platform in PLATFORMS.split(","):
+        digest = re.search(rf"(\w{{64}})\s+\./mise-{re.escape(tag)}-{platform}\.tar\.gz$", sums, flags=re.M)[1]
+        sub(BOOTSTRAP, rf"({platform}\) echo )\w+( ;;)", digest)
+    for name, var in (("pyright", "PYRIGHT_VERSION"), ("imageio-ffmpeg", "IMAGEIO_FFMPEG_VERSION")):
+        sub(BOOTSTRAP, rf"^({var}=)\S+($)", json.loads(get(f"https://pypi.org/pypi/{name}/json"))["info"]["version"])
+
+    sub(LSP, r"(mason-org/mason-registry@)[\w.-]+(\")", release_tag("mason-org/mason-registry"))
+
+    lines = []
+    for line in TMUX.read_text().splitlines():
+        if line and not line.startswith("#"):
+            repo = line.split()[0]
+            ref = subprocess.run(["git", "ls-remote", f"https://github.com/{repo}", "HEAD"], check=True, text=True, stdout=subprocess.PIPE)
+            line = f"{repo} {ref.stdout.split()[0]}"
+        lines.append(line)
+    TMUX.write_text("\n".join(lines) + "\n")
+
+    mise("trust", str(MISE))
+    mise("lock", "--global", "--yes", "--platform", PLATFORMS)
+
+
+main()

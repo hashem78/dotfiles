@@ -1,5 +1,5 @@
 -- Neovim 0.12 config, managed with native vim.pack.
--- Trial via: NVIM_APPNAME=nvim-next nvim   (requires `bob use 0.12.3`)
+-- Trial via: NVIM_APPNAME=nvim-next nvim   (requires Neovim 0.12 or newer)
 
 vim.o.laststatus = 3
 vim.g.mapleader = " "

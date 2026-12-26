@@ -19,10 +19,10 @@
 set -euo pipefail
 
 # systemd and launchd start this with a minimal PATH, and bootstrap installs
-# chezmoi and mise into ~/.local/bin. Without this every timer pull skipped the
+# mise into ~/.local/bin and its tools, chezmoi among them, behind the shims. Without this every timer pull skipped the
 # apply. On macOS, Homebrew lives in /opt/homebrew (Apple silicon) or /usr/local
 # (Intel), and launchd's default PATH has neither.
-PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 
 AI_PREFIX=home/dot_config/ai/
 # Paths the git-push-approval exemption lets this script publish unattended.
@@ -202,6 +202,9 @@ cmd_pull() {
 		>/dev/null 2>&1 || warn "forced apply of the agent configs failed"
 	if ! chezmoi apply --no-tty >/dev/null 2>&1; then
 		warn "chezmoi apply skipped; changed since chezmoi wrote them: $(chezmoi status 2>/dev/null | awk '$1 ~ /M/ {print $2}' | tr '\n' ' ')"
+	fi
+	if ! git diff --quiet "$before..$after" -- mise && ! (cd "$HOME" && mise install --locked --yes >/dev/null 2>&1); then
+		warn "some pinned tools did not install; run: mise install --locked"
 	fi
 	fan_out
 	reconcile_plugins

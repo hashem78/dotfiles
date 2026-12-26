@@ -21,13 +21,15 @@ local PARSERS = {
 	"markdown_inline",
 }
 
+vim.g.provision_parsers = PARSERS -- scripts/nvim-provision.lua waits for these
+
 -- Parser manager. highlight defaults to true and it registers FileType
 -- autocmds (calling vim.treesitter.start) for installed parsers, so we do NOT
 -- add our own highlight autocmd here. Indentation: tree-sitter-manager exposes
 -- no indentexpr, so indentation falls back to vim's smartindent (set in
 -- mappings.lua) -- treesitter indent was experimental anyway.
 require("tree-sitter-manager").setup({
-	ensure_installed = PARSERS,
+	ensure_installed = vim.env.PROVISION_CHECK and {} or PARSERS,
 	auto_install = true,
 })
 

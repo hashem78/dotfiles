@@ -37,8 +37,7 @@ HISTFILE=~/.zsh_history
 setopt SHARE_HISTORY
 setopt EXTENDED_HISTORY
 
-# PATH. bob owns the nvim binary; typeset -U keeps PATH free of duplicates.
-export PATH="$PATH:$HOME/.local/share/bob/nvim-bin"
+# PATH. typeset -U keeps it free of duplicates.
 export PATH="$PATH:$HOME/.local/scripts"
 export PATH="$HOME/.local/bin:$PATH"
 export PATH="$HOME/.cargo/bin:$PATH"

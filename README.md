@@ -5,24 +5,46 @@ Personal configuration, managed with [chezmoi](https://www.chezmoi.io/). Works o
 ## New machine
 
 ```sh
-git clone <your remote> ~/dotfiles
-cd ~/dotfiles && ./bootstrap.sh
+curl -fsSL https://raw.githubusercontent.com/hashem78/dotfiles/main/install.sh | bash
 ```
 
-`bootstrap.sh` is idempotent. It installs system packages (needs sudo), the Rust toolchain, Neovim via bob, the
-runtimes in `~/.config/mise/config.toml` (Node, Python, Java, uv, Codex), Claude Code, tpm and chezmoi. Then it links
-everything into `$HOME` and warms up the Neovim plugin and LSP caches. A first run compiles several Rust tools, so
-expect it to take a while.
+A new Ubuntu desktop has no `curl`; run `sudo apt-get install -y curl` first.
 
-`./bootstrap.sh --verify-only` checks a machine for every required tool without installing or changing anything.
+It asks for the sudo password once, at the start, and then runs alone. At the end it prints the logins that are left
+(`gh auth login`, `claude auth login`, `codex login`). On macOS, install [Homebrew](https://brew.sh) first.
 
-Three steps stay manual:
+`install.sh` clones this repository to `~/dotfiles` and starts `bootstrap.sh`, which:
 
-- `claude` and `codex` each need a login on first start.
-- The terminal configs name a Nerd Font (JetBrainsMono), which bootstrap does not install.
-- `chsh -s "$(command -v zsh)"` makes zsh the login shell.
+- installs the system packages, makes zsh the login shell, and keeps user services running after logout;
+- installs every tool in `mise/config.toml` at its pinned version, with the checksum from `mise/mise.lock`;
+- copies any file it is about to replace to `~/.local/state/dotfiles-backup/`, then links the dotfiles;
+- installs Claude Code, its plugins, the tmux plugins, and the Neovim plugins, language tools and parsers;
+- checks the result, and exits non-zero with a list when anything is missing.
 
-`test/bootstrap-in-docker.sh` runs the whole script in a clean Ubuntu 24.04 container and checks the result.
+Run `./bootstrap.sh` again at any time. It repairs what is broken and leaves the rest alone.
+`./bootstrap.sh --verify-only` only checks. The log is `~/.local/state/dotfiles-bootstrap.log`.
+
+## Versions
+
+| What | Pinned in |
+|---|---|
+| Command line tools, Node, Python, Java, Codex, jdtls, font | `mise/config.toml` and `mise/mise.lock` |
+| mise, pyright, ffmpeg | the top of `bootstrap.sh` |
+| Neovim language tools | the mason registry tag in `lua/config/lsp.lua` |
+| Neovim plugins | `nvim-pack-lock.json` |
+| tmux plugins | `home/dot_config/tmux/plugins.lock` |
+
+Not pinned: Ubuntu packages, Rust stable, the Claude Code plugins, and Claude Code itself, which follows its stable
+channel and updates itself.
+
+`scripts/update-pins` moves every pin to the newest release. Run the test before you commit the result:
+
+```sh
+scripts/update-pins && test/bootstrap-in-docker.sh --quiet
+```
+
+The test installs everything on a clean Ubuntu 24.04 with systemd. It also interrupts an install, deletes tools, and
+serves a wrong checksum, and checks that the script notices and recovers.
 
 ## Layout
 

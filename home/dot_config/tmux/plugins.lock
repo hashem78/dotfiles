@@ -1,0 +1,11 @@
+# Commits bootstrap checks out for the plugins tmux.conf names. Update: scripts/update-pins.
+tmux-plugins/tpm e261deb1b47614eed3400089ce7197dc68acc4eb
+tmux-plugins/tmux-sensible 25cb91f42d020f675bb0a2ce3fbd3a5d96119efa
+christoomey/vim-tmux-navigator fb217852efb294a50a10507fc8d53709696b6e23
+tmux-plugins/tmux-yank acfd36e4fcba99f8310a7dfb432111c242fe7392
+tmux-plugins/tmux-battery 43832651ede43f54dcf0588727c1957fe648d57d
+tmux-plugins/tmux-resurrect cff343cf9e81983d3da0c8562b01616f12e8d548
+cutbypham/tmux-fzf-session-switch cee7e855f872a82c4065bec4c5d566342598d5eb
+omerxx/tmux-floax 133f526793d90d2caa323c47687dd5544a2c704b
+hashem78/tmux-catppuccin 14a546fb64dc1141e5d02bac2185d8c1fd530d6a
+tmux-plugins/tmux-continuum 0698e8f4b17d6454c71bf5212895ec055c578da0
