@@ -1,0 +1,59 @@
+{
+  "model": "opus",
+  "includeCoAuthoredBy": false,
+  "worktree": {
+    "bgIsolation": "none"
+  },
+  "enabledPlugins": {
+    "pyright-lsp@claude-plugins-official": true,
+    "superpowers@claude-plugins-official": true,
+    "frontend-design@claude-plugins-official": true,
+    "codex@openai-codex": true,
+    "humanizer@humanizer": true,
+    "prismantis@prismantis": true
+  },
+  "extraKnownMarketplaces": {
+    "claude-plugins-official": {
+      "source": {
+        "source": "github",
+        "repo": "anthropics/claude-plugins-official"
+      }
+    },
+    "humanizer": {
+      "source": {
+        "source": "github",
+        "repo": "blader/humanizer"
+      }
+    },
+    "openai-codex": {
+      "source": {
+        "source": "github",
+        "repo": "openai/codex-plugin-cc"
+      }
+    },
+    "prismantis": {
+      "source": {
+        "source": "github",
+        "repo": "NahumLitvin/prismantis"
+      }
+    }
+  },
+  "pluginConfigs": {
+    "prismantis@prismantis": {
+      "options": {
+        "promptStyle": "framed",
+        "replyStyle": "framed"
+      }
+    }
+  },
+  "outputStyle": "Concise",
+  "effortLevel": "high",
+  "autoCompactWindow": 800000,
+  "tui": "fullscreen",
+  "skipDangerousModePermissionPrompt": true,
+  "skipWorkflowUsageWarning": true,
+  "theme": "dark",
+  "permissions": {
+    "defaultMode": "auto"
+  }
+}

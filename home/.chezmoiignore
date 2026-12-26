@@ -1,0 +1,22 @@
+# Installed by `ai-fan-out --deps` beside the canonical skill; never a chezmoi target.
+.config/ai/workspace-skills/*/node_modules
+.config/ai/workspace-skills/*/node_modules/**
+
+# Python writes these beside every script it imports, inside the source tree, because the
+# targets are links into it. git ignores them, but chezmoi reads the source directory and
+# would manage them: each rewrite then counts as "changed since chezmoi last wrote it",
+# and an apply with no terminal stops at that question and leaves the rest unapplied.
+**/__pycache__
+**/__pycache__/**
+
+# Each OS gets only its own scheduler and app config.
+{{ if ne .chezmoi.os "linux" }}
+.config/systemd
+{{ end }}
+{{ if ne .chezmoi.os "darwin" }}
+Library
+.zprofile
+.config/aerospace
+.config/karabiner
+.config/ai/skills/mirroring-android-screen-to-mac
+{{ end }}

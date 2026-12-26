@@ -1,0 +1,16 @@
+[Unit]
+Description=Pull shared AI rules and skills from the dotfiles repo
+# Pointless without the network, and it must not fail loudly at boot.
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/scripts/dotfiles-sync pull
+SyslogIdentifier=dotfiles-sync
+# A pull exits non-zero while the laptop is offline or the remote refuses the
+# key; that is expected and must not be surfaced as a unit failure.
+SuccessExitStatus=0 1
+Nice=10
+
+[Install]
+WantedBy=default.target

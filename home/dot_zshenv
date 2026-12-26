@@ -1,0 +1,5 @@
+# macOS: skip /etc/zprofile and /etc/zshrc, which fork path_helper and set the
+# locale on every shell. ~/.zprofile and ~/.zshrc carry their useful parts.
+[[ $OSTYPE == darwin* ]] && setopt no_global_rcs
+
+[ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"

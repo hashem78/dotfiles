@@ -1,0 +1,14 @@
+# macOS only (ignored elsewhere). Replaces /etc/zprofile, which ~/.zshenv skips
+# through no_global_rcs.
+[[ -z $LANG ]] && export LANG=C.UTF-8
+
+# path_helper output, cached; refreshed when /etc/paths or /etc/paths.d change.
+typeset -U path
+_ph_cache=~/.cache/zsh-init/path_helper.zsh
+_ph_newest=(/etc/paths /etc/paths.d /etc/paths.d/*(N.om[1]))
+if [[ ! -s $_ph_cache || $_ph_newest[1] -nt $_ph_cache || $_ph_newest[2] -nt $_ph_cache || ${_ph_newest[3]:-/} -nt $_ph_cache ]]; then
+	mkdir -p ${_ph_cache:h}
+	( unset MANPATH; PATH=; eval "$(/usr/libexec/path_helper -s)"; print -r -- "path=(${(j: :)${(@q)path}} \$path)" ) >| $_ph_cache
+fi
+source $_ph_cache
+unset _ph_cache _ph_newest

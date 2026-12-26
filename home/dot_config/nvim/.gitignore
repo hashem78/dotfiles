@@ -1,0 +1,5 @@
+# vim.pack lockfile (nvim-pack-lock.json) is intentionally tracked.
+*.swp
+*.swo
+# vim-obsession session files (created per-project by :Obsession).
+Session.vim

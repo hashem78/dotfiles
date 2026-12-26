@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- macOS counterpart of the dotfiles-sync systemd timer. A template because
+     launchd does not expand ~. bootstrap.sh loads it with launchctl bootstrap. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>local.dotfiles-sync</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>{{ .chezmoi.homeDir }}/.local/scripts/dotfiles-sync</string>
+		<string>pull</string>
+	</array>
+	<key>StartInterval</key>
+	<integer>1800</integer>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>StandardOutPath</key>
+	<string>{{ .chezmoi.homeDir }}/.local/state/dotfiles-sync.launchd.log</string>
+	<key>StandardErrorPath</key>
+	<string>{{ .chezmoi.homeDir }}/.local/state/dotfiles-sync.launchd.log</string>
+</dict>
+</plist>

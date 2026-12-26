@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Install every Claude Code plugin that ~/.claude/settings.json enables but this
+# machine lacks. Claude Code installs enabled plugins on its own only from
+# managed or project settings, never from the user file the dotfiles template
+# owns, so a plugin enabled on one machine stays missing on the others until
+# this runs. dotfiles-sync pull runs it after every apply; bootstrap.sh once.
+set -euo pipefail
+
+SETTINGS="${CLAUDE_SETTINGS:-$HOME/.claude/settings.json}"
+PLUGINS_DIR="${CLAUDE_PLUGINS_DIR:-$HOME/.claude/plugins}"
+DRY_RUN=0
+QUIET=0
+for a in "$@"; do
+	case "$a" in
+	--dry-run | -n) DRY_RUN=1 ;;
+	--quiet | -q) QUIET=1 ;;
+	-h | --help)
+		echo "usage: claude-plugins-reconcile [--dry-run] [--quiet]"
+		exit 0
+		;;
+	*) echo "claude-plugins-reconcile: unknown option $a" >&2; exit 2 ;;
+	esac
+done
+
+say() { [ "$QUIET" = 1 ] || printf 'plugins: %s\n' "$*"; }
+
+[ -f "$SETTINGS" ] || { say "no $SETTINGS; nothing to do"; exit 0; }
+
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
+CLAUDE=""
+for c in claude /opt/homebrew/bin/claude; do
+	if command -v "$c" >/dev/null 2>&1; then CLAUDE=$(command -v "$c"); break; fi
+done
+[ -n "$CLAUDE" ] || { say "claude not on PATH; skipping"; exit 0; }
+
+# One line per missing plugin: <plugin@market> <market> <marketplace source or ->
+missing=$(python3 -I - "$SETTINGS" "$PLUGINS_DIR" <<'PY'
+import json, os, sys
+settings, plugins_dir = sys.argv[1], sys.argv[2]
+
+def load(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+s = load(settings, {})
+installed = load(os.path.join(plugins_dir, "installed_plugins.json"), {})
+installed = installed.get("plugins", installed)
+known = load(os.path.join(plugins_dir, "known_marketplaces.json"), {})
+extra = s.get("extraKnownMarketplaces", {})
+
+for plugin, enabled in sorted(s.get("enabledPlugins", {}).items()):
+    if enabled is not True or plugin in installed or "@" not in plugin:
+        continue
+    market = plugin.rsplit("@", 1)[1]
+    source = "-"
+    if market not in known:
+        src = extra.get(market, {}).get("source", {})
+        source = src.get("repo") or src.get("url") or src.get("path") or "-"
+        if source != "-" and src.get("source") == "directory":
+            source = os.path.expanduser(source)
+    print(plugin, market, source)
+PY
+)
+
+[ -n "$missing" ] || { say "all enabled plugins are installed"; exit 0; }
+
+rc=0
+while read -r plugin market source; do
+	[ -n "$plugin" ] || continue
+	if [ "$source" != "-" ]; then
+		say "adding marketplace $market from $source"
+		[ "$DRY_RUN" = 1 ] || "$CLAUDE" plugin marketplace add "$source" >/dev/null 2>&1 ||
+			{ say "marketplace add $source failed"; rc=1; continue; }
+	elif ! python3 -I -c 'import json,sys; sys.exit(0 if sys.argv[2] in json.load(open(sys.argv[1])) else 1)' \
+		"$PLUGINS_DIR/known_marketplaces.json" "$market" 2>/dev/null; then
+		say "skipping $plugin: marketplace $market is unknown here and not in extraKnownMarketplaces"
+		rc=1
+		continue
+	fi
+	say "installing $plugin"
+	[ "$DRY_RUN" = 1 ] || "$CLAUDE" plugin install "$plugin" --scope user >/dev/null 2>&1 ||
+		{ say "install $plugin failed"; rc=1; }
+done <<<"$missing"
+exit $rc

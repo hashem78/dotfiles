@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Pinned headless-browser runner. `pw doctor` repairs and verifies; `pw shot` screenshots a URL; `pw run` runs a script
+# that imports this directory's pw.mjs.
+set -euo pipefail
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+VERSION="$(sed -n "s/^export const VERSION = '\(.*\)'$/\1/p" "$DIR/pw.mjs")"
+PW_HOME="${XDG_DATA_HOME:-$HOME/.local/share}/pw-capture/$VERSION"
+CLI="$PW_HOME/node_modules/playwright/cli.js"
+
+node_cmd() {
+  if command -v node >/dev/null && node --version >/dev/null 2>&1; then
+    node "$@"
+  else
+    mise exec node -- node "$@"
+  fi
+}
+
+npm_cmd() {
+  if command -v npm >/dev/null && npm --version >/dev/null 2>&1; then
+    npm "$@"
+  else
+    mise exec node -- npm "$@"
+  fi
+}
+
+ensure_installed() {
+  if [ ! -f "$CLI" ]; then
+    echo "==> Installing Playwright $VERSION into $PW_HOME" >&2
+    mkdir -p "$PW_HOME"
+    printf '{ "name": "@local/pw-capture", "private": true, "type": "module" }\n' > "$PW_HOME/package.json"
+    (cd "$PW_HOME" && npm_cmd install --no-audit --no-fund --save-exact "playwright@$VERSION" >&2) || {
+      echo "!!! npm install failed." >&2
+      exit 1
+    }
+  fi
+  if [ ! -f "$PW_HOME/.browsers-ok" ]; then
+    echo "==> Installing the Chromium build for Playwright $VERSION (no-op when cached)" >&2
+    node_cmd "$CLI" install chromium-headless-shell chromium >&2
+    touch "$PW_HOME/.browsers-ok"
+  fi
+}
+
+case "${1:-}" in
+  doctor)
+    rm -f "$PW_HOME/.browsers-ok"
+    ensure_installed
+    probe="$(mktemp -d)"
+    node_cmd "$DIR/shot.mjs" 'data:text/html,<h1>ok</h1>' "$probe/probe.png" --viewport=200x100 --wait=0
+    rm -rf "$probe"
+    echo "pw doctor: Playwright $VERSION at $PW_HOME, node $(node_cmd --version), Chromium launches"
+    ;;
+  shot)
+    shift
+    ensure_installed
+    node_cmd "$DIR/shot.mjs" "$@"
+    ;;
+  run)
+    shift
+    ensure_installed
+    node_cmd --import "$DIR/pw.mjs" "$@"
+    ;;
+  where)
+    echo "$DIR/pw.mjs"
+    ;;
+  *)
+    echo "usage: pw doctor | pw shot <url> <out.png> [options] | pw run <script.mjs> [args] | pw where" >&2
+    exit 2
+    ;;
+esac

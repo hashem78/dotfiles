@@ -1,0 +1,115 @@
+typeset -U PATH path
+
+# macOS: ~/.zshenv sets no_global_rcs, which skips /etc/zshrc. These are its
+# useful parts.
+if [[ $OSTYPE == darwin* ]]; then
+	setopt COMBINING_CHARS
+	disable log
+	[[ $TERM_PROGRAM == Apple_Terminal ]] && source /etc/zshrc_Apple_Terminal
+
+	# ~/.zprofile adds the system paths (/usr/local/bin and /etc/paths.d), but only a
+	# login shell reads it. A shell under a tmux server that was started over ssh has
+	# no login shell above it, so those tools are missing. Read the same cached paths here.
+	if [[ ${path[(Ie)/usr/local/bin]} -eq 0 && -s ~/.cache/zsh-init/path_helper.zsh ]]; then
+		source ~/.cache/zsh-init/path_helper.zsh
+	fi
+
+	# Homebrew, set statically: `brew shellenv` would fork on every shell.
+	if [[ -d /opt/homebrew ]]; then
+		export HOMEBREW_PREFIX=/opt/homebrew
+		export HOMEBREW_CELLAR=/opt/homebrew/Cellar
+		export HOMEBREW_REPOSITORY=/opt/homebrew
+		export PATH="/opt/homebrew/bin:/opt/homebrew/sbin${PATH+:$PATH}"
+		export MANPATH="/opt/homebrew/share/man${MANPATH+:$MANPATH}:"
+		export INFOPATH="/opt/homebrew/share/info:${INFOPATH:-}"
+		fpath=(/opt/homebrew/share/zsh/site-functions $fpath)
+	fi
+fi
+
+bindkey -v
+# Esc switches to normal mode after 10ms instead of 400ms.
+KEYTIMEOUT=1
+
+# History
+HISTSIZE=1000000
+SAVEHIST=1000000
+HISTFILE=~/.zsh_history
+setopt SHARE_HISTORY
+setopt EXTENDED_HISTORY
+
+# PATH. bob owns the nvim binary; typeset -U keeps PATH free of duplicates.
+export PATH="$PATH:$HOME/.local/share/bob/nvim-bin"
+export PATH="$PATH:$HOME/.local/scripts"
+export PATH="$HOME/.local/bin:$PATH"
+export PATH="$HOME/.cargo/bin:$PATH"
+
+# mise in shims mode: no per-prompt hook-env, and no fork at startup. Tools,
+# fzf among them, resolve through the shims when they run.
+export PATH="$HOME/.local/share/mise/shims:$PATH"
+
+# ^F drops into the tmux session picker.
+bindkey -s '^F' 'tmux-sessionizer\n'
+
+# Cache `eval "$(tool init)"` output; regenerate when the tool binary changes.
+_cached_init() {
+	local name=$1 bin=${commands[$2]}
+	shift 2
+	[[ -n $bin ]] || return 0
+	local cache=~/.cache/zsh-init/$name.zsh
+	if [[ ! -s $cache || $bin -nt $cache ]]; then
+		mkdir -p ${cache:h}
+		"$bin" "$@" >|$cache
+		[[ $name == starship ]] && _starship_inline $bin $cache
+	fi
+	source $cache
+}
+
+# Inline starship's continuation prompt (saves a fork per shell) and drop the
+# unused right prompt (saves a fork per prompt).
+_starship_inline() {
+	local bin=$1 cache=$2 p2
+	p2=$("$bin" prompt --continuation)
+	local -a lines=("${(@f)$(<$cache)}")
+	lines=("${(@)lines:#RPROMPT=*}")
+	lines=("${(@)lines/#PROMPT2=*/PROMPT2=${(q)p2}}")
+	print -rl -- $lines >|$cache
+}
+
+_cached_init starship starship init zsh
+
+# Completions and fzf. Deferred until after the first prompt
+# where zsh-defer is installed, run inline otherwise.
+_deferred_init() {
+	autoload -Uz compinit
+	# Always load the cached dump; rebuild it in the background once a day.
+	compinit -C
+	if [[ -n ~/.zcompdump(N.mh+24) ]]; then
+		zsh -fc "trap '' HUP; fpath=(${(j: :)${(@q)fpath}}); autoload -Uz compinit; compinit -d ~/.zcompdump.new && mv ~/.zcompdump.new ~/.zcompdump && zcompile ~/.zcompdump" </dev/null &>/dev/null &!
+	fi
+	[[ -f ~/.local/share/mise/completions.zsh ]] && source ~/.local/share/mise/completions.zsh
+
+	_cached_init fzf fzf --zsh
+}
+if [[ -f ~/.local/share/zsh-defer/zsh-defer.plugin.zsh ]]; then
+	source ~/.local/share/zsh-defer/zsh-defer.plugin.zsh
+	zsh-defer _deferred_init
+else
+	_deferred_init
+fi
+
+# Reset terminal modes left on by a dropped SSH session (mouse, focus, kitty
+# keyboard, cursor).
+_reset_term_modes() {
+	printf '\e[?1000l\e[?1002l\e[?1003l\e[?1006l\e[?1004l\e[<u\e[?25h'
+}
+autoload -Uz add-zsh-hook
+add-zsh-hook precmd _reset_term_modes
+
+alias cat=bat
+alias ls=eza
+alias grep=rg
+alias vim=nvim
+alias find=fd
+
+# Keep the EC2 metadata probe of AWS SDKs from hanging off-cloud.
+export AWS_EC2_METADATA_DISABLED=true

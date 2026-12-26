@@ -1,0 +1,12 @@
+[Unit]
+Description=Periodically pull shared AI rules and skills
+
+[Timer]
+OnStartupSec=2min
+OnUnitInactiveSec=30min
+# Avoid every machine hitting the remote on the same tick.
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,253 @@
+#!/usr/bin/env bash
+# Sync shared AI rules and skills between machines via the dotfiles repo.
+#
+#   dotfiles-sync save     commit canonical rule/skill changes and push
+#   dotfiles-sync pull     git pull --rebase + chezmoi apply (agent configs forced)
+#                          + ai-fan-out, which places workspace skills
+#   dotfiles-sync status   show what would be saved, change nothing
+#   dotfiles-sync log      show recent activity (-f to follow)
+#
+# `save` implements the narrow exemption in the git-push-approval rule: it pushes
+# without the approval phrase ONLY when every changed path is inside AI_PREFIX.
+# Any other path present means it commits nothing and pushes nothing, so a mixed
+# change can never be published unattended.
+#
+# Every run appends a timestamped record to LOG, because the usual caller is a
+# systemd timer or launchd agent with no terminal attached. On Linux the journal
+# has it too (journalctl --user -u dotfiles-sync), but the file survives journal
+# rotation and is readable without systemd.
+set -euo pipefail
+
+# systemd and launchd start this with a minimal PATH, and bootstrap installs
+# chezmoi and mise into ~/.local/bin. Without this every timer pull skipped the
+# apply. On macOS, Homebrew lives in /opt/homebrew (Apple silicon) or /usr/local
+# (Intel), and launchd's default PATH has neither.
+PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+AI_PREFIX=home/dot_config/ai/
+# Paths the git-push-approval exemption lets this script publish unattended.
+PUBLISHABLE_RE="^$AI_PREFIX"
+REPO="${DOTFILES_REPO:-$HOME/dotfiles}"
+LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}"
+LOG="$LOG_DIR/dotfiles-sync.log"
+PAUSE="$LOG_DIR/dotfiles-sync.pause"
+LOG_MAX_LINES=2000
+RUN_ID=$$
+
+mkdir -p "$LOG_DIR"
+
+# BSD date has no -I.
+emit() { printf '%s [%s] %-5s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$RUN_ID" "$1" "$2" >>"$LOG"; }
+log() {
+	printf '\033[1;34m==>\033[0m %s\n' "$*"
+	emit INFO "$*"
+}
+warn() {
+	printf '\033[1;33m!!\033[0m %s\n' "$*"
+	emit WARN "$*"
+}
+die() {
+	printf '\033[1;31mxx\033[0m %s\n' "$*" >&2
+	emit ERROR "$*"
+	exit 1
+}
+
+# Keep the log bounded without needing logrotate.
+trim_log() {
+	local n
+	n=$(wc -l <"$LOG" 2>/dev/null || echo 0)
+	if [ "$n" -gt "$LOG_MAX_LINES" ]; then
+		tail -n "$LOG_MAX_LINES" "$LOG" >"$LOG.tmp" && mv -f "$LOG.tmp" "$LOG"
+	fi
+}
+trap trim_log EXIT
+
+[ -d "$REPO/.git" ] || die "no dotfiles repo at $REPO"
+cd "$REPO"
+
+changed_paths() { git status --porcelain -uall -- "$AI_PREFIX" | awk '{print $NF}'; }
+other_paths() { git status --porcelain -uall | awk '{print $NF}' | grep -Ev "$PUBLISHABLE_RE" || true; }
+
+# Paths in already-committed but unpushed work. `git push` publishes the whole
+# branch, not just the commit we make here, so a non-AI commit sitting locally
+# would ride along on an otherwise path-pure push. It must block too.
+unpushed_other_paths() {
+	local up
+	up=$(git rev-parse --abbrev-ref '@{u}' 2>/dev/null) || return 0
+	git diff --name-only "$up..HEAD" | grep -Ev "$PUBLISHABLE_RE" || true
+}
+
+# Rebase onto the other machines' work, then push only if every unpushed commit
+# is path-pure. `git push` publishes the whole branch, so one foreign commit
+# sitting locally would ride along on an otherwise exempt push; it must block.
+publish_pure() {
+	local before=$1
+	if ! git pull --rebase --autostash -q; then
+		die "pull --rebase hit a conflict; resolve it in $REPO and re-run"
+	fi
+	local riders
+	riders=$(unpushed_other_paths)
+	if [ -n "$riders" ]; then
+		warn "not pushing: unpushed commits touch paths outside the exemption"
+		printf '  %s\n' $riders
+		emit WARN "push blocked by non-exempt unpushed commits"
+		warn "those need the approval phrase; the exempt commit is safe locally"
+		return 1
+	fi
+	if git push -q; then
+		log "pushed $before..$(git rev-parse --short HEAD)"
+	else
+		warn "push failed (offline, or the remote refused the key). Commit is safe locally."
+		return 1
+	fi
+}
+
+cmd_status() {
+	local ai other
+	ai=$(changed_paths)
+	other=$(other_paths)
+	if [ -z "$ai" ]; then
+		log "no AI config changes"
+	else
+		log "AI config changes (publishable without the approval phrase):"
+		printf '  %s\n' $ai
+	fi
+	if [ -n "$other" ]; then
+		warn "other changed paths (NOT publishable unattended, need the phrase):"
+		printf '  %s\n' $other
+	fi
+	local riders
+	riders=$(unpushed_other_paths)
+	if [ -n "$riders" ]; then
+		warn "unpushed commits touch non-AI paths, which blocks any unattended push:"
+		printf '  %s\n' $riders
+	fi
+}
+
+cmd_save() {
+	local ai other before
+	before=$(git rev-parse --short HEAD)
+	emit INFO "save start at $before"
+	ai=$(changed_paths)
+	[ -n "$ai" ] || { log "nothing to save"; return 0; }
+
+	other=$(other_paths)
+	if [ -n "$other" ]; then
+		warn "refusing to save: changes exist outside $AI_PREFIX"
+		printf '  %s\n' $other
+		emit WARN "blocked by non-AI paths: $(echo $other | tr '\n' ' ')"
+		warn "commit those yourself; the push exemption covers AI config only"
+		return 1
+	fi
+
+	# Regenerate the codex mirrors and AGENTS.md so what we publish is coherent.
+	command -v chezmoi >/dev/null && chezmoi apply >/dev/null 2>&1 || true
+
+	git add -- "$AI_PREFIX"
+	git diff --cached --quiet && { log "nothing staged after apply"; return 0; }
+
+	local n subject
+	n=$(git diff --cached --name-only | wc -l | tr -d ' ')
+	subject="chore(ai): sync shared rules and skills from $(hostname -s) ($n files)"
+	git commit -q -m "$subject"
+	emit INFO "committed $(git rev-parse --short HEAD): $subject"
+	log "committed: $subject"
+
+	publish_pure "$before"
+}
+
+# Place skills on every run, not only when commits arrive, so a workspace checked
+# out after the last change still gets its skills. A run with nothing to do
+# writes nothing and prints nothing.
+fan_out() {
+	local fan_out="$HOME/.local/scripts/ai-fan-out" line
+	[ -x "$fan_out" ] || return 0
+	"$fan_out" --quiet 2>&1 | while IFS= read -r line; do emit INFO "$line"; done || true
+}
+
+cmd_pull() {
+	local before after
+	# Touch this file to hold the timer off while working on the repo by hand,
+	# for example across a history import, when `systemctl --user` is not reachable.
+	if [ -e "$PAUSE" ]; then
+		emit INFO "paused by $PAUSE"
+		return 0
+	fi
+	before=$(git rev-parse --short HEAD)
+	emit INFO "pull start at $before"
+	git pull --rebase --autostash -q || { warn "pull failed (offline, or the remote refused the key)"; return 1; }
+	after=$(git rev-parse --short HEAD)
+	if [ "$before" = "$after" ]; then
+		log "already up to date at $after"
+		fan_out
+		ensure_pyright
+		return 0
+	fi
+	log "updated $before..$after ($(git rev-list --count "$before..$after") commits)"
+	emit INFO "changed files: $(git diff --name-only "$before..$after" | tr '\n' ' ')"
+	# Apply only when commits arrived: it re-runs the fan-out script, and the
+	# agent configs below get overwritten, which must not happen every 30 minutes
+	# (Codex records newly trusted projects in its config).
+	# Without a TTY chezmoi aborts the whole apply at the first target that changed
+	# since it last wrote it, so the two agent configs that the plugin CLIs
+	# rewrite are forced first (their templates own them). Anything
+	# else that drifted is reported, not clobbered; fix it with chezmoi re-add or
+	# chezmoi apply --force <path>.
+	if ! command -v chezmoi >/dev/null; then
+		warn "chezmoi not found on PATH ($PATH); pulled commits were not applied"
+		return 1
+	fi
+	chezmoi apply --no-tty --force \
+		"$HOME/.claude/settings.json" "$HOME/.codex/config.toml" \
+		>/dev/null 2>&1 || warn "forced apply of the agent configs failed"
+	if ! chezmoi apply --no-tty >/dev/null 2>&1; then
+		warn "chezmoi apply skipped; changed since chezmoi wrote them: $(chezmoi status 2>/dev/null | awk '$1 ~ /M/ {print $2}' | tr '\n' ' ')"
+	fi
+	fan_out
+	reconcile_plugins
+	ensure_pyright
+}
+
+# The pyright-lsp plugin ships no server; it starts pyright-langserver from PATH
+# and every session reports an error without it. Install it wherever the
+# settings enable the plugin, so a machine that never ran bootstrap again, or
+# lost its uv tools, repairs itself on the next pull.
+ensure_pyright() {
+	command -v pyright-langserver >/dev/null 2>&1 && return 0
+	grep -q '"pyright-lsp@[^"]*": *true' "$HOME/.claude/settings.json" 2>/dev/null || return 0
+	local uv
+	uv=$(command -v uv 2>/dev/null) || uv="$HOME/.local/share/mise/shims/uv"
+	[ -x "$uv" ] || { emit WARN "pyright-langserver missing and uv not found; run: uv tool install pyright"; return 0; }
+	if "$uv" tool install pyright >/dev/null 2>&1; then
+		emit INFO "installed pyright for the pyright-lsp plugin"
+	else
+		emit WARN "pyright install failed; run: uv tool install pyright"
+	fi
+}
+
+# Claude Code installs enabled plugins on its own only from managed or project
+# settings, not from the user file the template just rewrote, so a plugin
+# enabled on another machine needs an install here.
+reconcile_plugins() {
+	local script="$HOME/.local/scripts/claude-plugins-reconcile" line
+	[ -x "$script" ] || return 0
+	"$script" 2>&1 | while IFS= read -r line; do emit INFO "$line"; done || true
+}
+
+cmd_log() {
+	[ -f "$LOG" ] || { echo "no log yet at $LOG"; return 0; }
+	if [ "${2:-}" = -f ] || [ "${1:-}" = -f ]; then
+		tail -f "$LOG"
+	else
+		tail -n 40 "$LOG"
+		printf '\n(full log: %s   journal: journalctl --user -u dotfiles-sync)\n' "$LOG"
+	fi
+}
+
+case "${1:-status}" in
+save) cmd_save ;;
+pull) cmd_pull ;;
+status) cmd_status ;;
+log) cmd_log "${2:-}" ;;
+*) die "usage: dotfiles-sync [save|pull|status|log]" ;;
+esac

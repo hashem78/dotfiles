@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# fzf picker over every tmux window, as a table of session, window name and number, in a
+# popup sized to the table. Replaces the popup of tmux-fzf-session-switch, whose fzf call
+# displays fields 1, 2 and 4 of a three-field line and so never shows the window name.
+#   [CLIENT]        size the popup to the table and open it       (the prefix+s binding)
+#   --pick          run fzf; switch to the chosen window          (inside the popup)
+#   --list [QUERY]  print the rows: grouped by session for an empty query, flat otherwise
+# Browsing shows each session name once, with a rule closing its windows. fzf matches only
+# what it displays, so while a query is typed the list reloads flat, with the session on
+# every row: a search for a session name finds all its windows, and a hit says where it is.
+# A query that matches nothing offers to create a window with that name, as the plugin does.
+set -uo pipefail
+
+SELF="$HOME/.local/scripts/tmux-window-picker"
+MIN_WIDTH=40
+
+list() {
+	local query="${1:-}"
+	# A window nobody renamed still has automatic-rename on and carries the theme's
+	# placeholder name ("Window"); show those with no name. Field 1 is the switch target
+	# and stays hidden; the first two lines are the headings and their rule.
+	tmux list-windows -a -F '#{session_name}	#{window_index}	#{?automatic-rename,,#{window_name}}' |
+		awk -F'\t' -v cur="${PICKER_CURRENT:-}" -v flat="${query:+1}" -v min="$MIN_WIDTH" '
+		{ s[NR] = $1; i[NR] = $2; n[NR] = $3; if (length($1) > w) w = length($1); if (length($3) > nw) nw = length($3) }
+		END {
+			if (w < 7) w = 7
+			if (nw < 4) nw = 4
+			if (2 + w + 2 + nw + 2 + 2 < min) nw = min - w - 8
+			width = 2 + w + 2 + nw + 2 + 2
+			head = "\t  %-" w "s  %-" nw "s  %2s\n"
+			row = "%s:%s\t%s %-" w "s  %-" nw "s  %2s\n"
+			printf head, "SESSION", "NAME", "#"
+			rule = sprintf("%" width "s", ""); gsub(/ /, "─", rule)
+			printf "\t%s\n", rule
+			for (r = 1; r <= NR; r++) {
+				first = (r == 1 || s[r - 1] != s[r])
+				printf row, s[r], i[r], (s[r] ":" i[r] == cur ? "*" : " "), (flat || first ? s[r] : ""), n[r], i[r]
+				if (!flat && (r == NR || s[r + 1] != s[r])) printf "\t%s\n", rule
+			}
+		}'
+}
+
+pick() {
+	# The rule that closes each session is a list row with an empty target. These keep the
+	# cursor off it: step again in the same direction, or back up from the rule that ends
+	# the list.
+	local skip_down='[ -n {1} ] || { [ "$FZF_POS" -ge "$FZF_MATCH_COUNT" ] && echo up || echo down; }'
+	local skip_up='[ -n {1} ] || echo up'
+	local picked status query target maker
+	picked=$(list | fzf --exit-0 --print-query --reverse --header-lines=2 --delimiter='\t' --with-nth=2 \
+		--prompt='window> ' --no-info --no-separator --no-scrollbar --bind "change:reload:$SELF --list {q}" \
+		--bind "down:down+transform:$skip_down" --bind "ctrl-j:down+transform:$skip_down" \
+		--bind "ctrl-n:down+transform:$skip_down" --bind "up:up+transform:$skip_up" \
+		--bind "ctrl-k:up+transform:$skip_up" --bind "ctrl-p:up+transform:$skip_up")
+	status=$?
+	query=$(sed -n 1p <<<"$picked")
+	target=$(sed -n 2p <<<"$picked" | cut -f1)
+	if [ "$status" -eq 0 ] && [ -n "$target" ]; then
+		tmux switch-client ${PICKER_CLIENT:+-c "$PICKER_CLIENT"} -t "$target"
+	elif [ "$status" -eq 1 ] && [ -n "$query" ]; then
+		maker="$HOME/.config/tmux/plugins/tmux-fzf-session-switch/scripts/make_new_window.sh"
+		[ -x "$maker" ] || return 0
+		tmux command-prompt -b -p "Press enter to create window [$query]" \
+			"run '$maker \"$query\" \"${PICKER_CURRENT%%:*}\"'"
+	fi
+}
+
+# $1 is the client that pressed the key, so the popup opens there, and the switch applies
+# there, whichever client tmux saw last.
+popup() {
+	local client="${1:-}" current rows width height max_w max_h
+	local -a on=()
+	[ -n "$client" ] && on=(-c "$client")
+	# display-message -c still describes the caller's pane, so ask the client list.
+	current=$(tmux list-clients -F '#{client_name}	#{session_name}:#{window_index}' | awk -F'\t' -v c="$client" '$1 == c { print $2 }')
+	[ -n "$current" ] || current=$(tmux display-message -p '#{session_name}:#{window_index}')
+	rows=$(PICKER_CURRENT="$current" list)
+	# Table width, plus fzf's two-column gutter and the popup border.
+	width=$(($(sed -n 2p <<<"$rows" | cut -f2 | wc -m) - 1 + 4))
+	# Rows (headings and rule included), plus the prompt line and the popup border.
+	height=$(($(wc -l <<<"$rows") + 3))
+	max_w=$(tmux display-message -p "${on[@]}" '#{client_width}')
+	max_h=$(tmux display-message -p "${on[@]}" '#{client_height}')
+	[ "$width" -gt "$max_w" ] && width=$max_w
+	[ "$height" -gt "$max_h" ] && height=$max_h
+	tmux display-popup "${on[@]}" -E -w "$width" -h "$height" \
+		-e "PICKER_CURRENT=$current" -e "PICKER_CLIENT=$client" "$SELF --pick"
+}
+
+case "${1:-}" in
+--list) list "${2:-}" ;;
+--pick) pick ;;
+*) popup "${1:-}" ;;
+esac

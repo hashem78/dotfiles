@@ -1,0 +1,543 @@
+#!/usr/bin/env bash
+# Fan the canonical AI rules and skills out to claude and codex.
+#
+#   ai-fan-out            place everything, print what changed and a summary
+#   ai-fan-out --quiet    print only changes, and warnings when they change
+#   ai-fan-out --adopt    also replace a skill slot we did not create, but only
+#                         when it is identical to the canonical skill
+#   ai-fan-out --deps     npm install for skills that ship a package.json
+#
+# Canonical source is ~/.config/ai, which chezmoi manages:
+#   rules/*.md                  -> ~/.codex/AGENTS.md (generated); claude
+#                                  links the rules directory through chezmoi itself
+#   skills/<name>/              -> ~/.claude/skills, ~/.codex/skills
+#   workspace-skills/<name>/    -> <workspace>/.claude/skills, .codex/skills,
+#                                  for each workspace that
+#                                  workspace-skills/placements names
+#
+# Runs from the chezmoi run_onchange script and from every `dotfiles-sync pull`,
+# so a workspace checked out after the last change still gets its skills. A run
+# with nothing to do writes nothing.
+set -euo pipefail
+shopt -s nullglob
+
+AI="$HOME/.config/ai"
+RULES="$AI/rules"
+SKILLS="$AI/skills"
+WS_SKILLS="$AI/workspace-skills"
+PLACEMENTS="$WS_SKILLS/placements"
+LINKS="$WS_SKILLS/links"
+EXCLUDES="$WS_SKILLS/excludes"
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/ai-fan-out"
+MARKER=.managed-by-dotfiles
+
+# Mode is per tool because support differs, verified by asking each CLI to list
+# its skills:
+#   claude  symlink  follows a symlinked skill directory, so edits are live
+#   codex   copy     silently omits symlinked skill dirs. This once made its own
+#                    six skills vanish entirely, so a copy is mandatory. Do not
+#                    "simplify" this back to a symlink.
+# Copies are generated mirrors: edit the canonical file, never the mirror.
+GLOBAL_TARGETS="$HOME/.claude/skills:symlink $HOME/.codex/skills:copy"
+WS_TOOLS="claude:symlink codex:copy"
+
+QUIET=0 ADOPT=0 DEPS=0
+for arg in "$@"; do
+	case "$arg" in
+	--quiet) QUIET=1 ;;
+	--adopt) ADOPT=1 ;;
+	--deps) DEPS=1 ;;
+	*)
+		echo "usage: ai-fan-out [--quiet] [--adopt] [--deps]" >&2
+		exit 2
+		;;
+	esac
+done
+
+[ -d "$AI" ] || { [ "$QUIET" = 1 ] || echo "fan-out: $AI missing, skipping"; exit 0; }
+mkdir -p "$STATE"
+
+# The run_onchange script and the sync timer can overlap.
+LOCK="$STATE/lock"
+if ! mkdir "$LOCK" 2>/dev/null; then
+	pid=$(cat "$LOCK/pid" 2>/dev/null || true)
+	if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+		[ "$QUIET" = 1 ] || echo "fan-out: another run ($pid) holds $LOCK, skipping"
+		exit 0
+	fi
+	rm -rf "$LOCK"
+	mkdir "$LOCK"
+fi
+echo $$ >"$LOCK/pid"
+REPORT=$(mktemp)
+trap 'rm -rf "$LOCK" "$REPORT"' EXIT
+
+CHANGES=0
+change() {
+	echo "fan-out: $*"
+	CHANGES=$((CHANGES + 1))
+}
+# Standing conditions (foreign slots, map problems) are reported on every
+# interactive run, but under --quiet only when the set differs from last time,
+# so the sync log is not repeated every 30 minutes.
+notice() { echo "fan-out: $*" >>"$REPORT"; }
+
+# cksum is coreutils; cmp and diff need diffutils, which a minimal host lacks.
+same_file() { [ -f "$1" ] && [ -f "$2" ] && [ "$(cksum <"$1")" = "$(cksum <"$2")" ]; }
+
+# Where a chezmoi-managed file really lives. chezmoi writes absolute links, so one
+# readlink is enough; readlink -f is missing before macOS 12.3.
+source_of() { if [ -L "$1" ]; then readlink "$1"; else printf '%s\n' "$1"; fi; }
+
+# --- codex: one concatenated AGENTS.md -------------------------------------
+codex_agents() {
+	local out="$HOME/.codex/AGENTS.md" tmp="$STATE/AGENTS.md.tmp"
+	[ -d "$RULES" ] || return 0
+	mkdir -p "$HOME/.codex"
+	{
+		echo "# Global Working Preferences"
+		echo
+		echo "GENERATED FILE. Do not edit. Source: ~/.config/ai/rules/, managed by chezmoi in"
+		echo "the dotfiles repo. Edit a rule there and run \`chezmoi apply\`."
+		echo
+		for f in "$RULES"/*.md; do
+			echo "<!-- source: $(basename "$f") -->"
+			cat "$f"
+			echo
+		done
+	} >"$tmp"
+	# Built outside ~/.codex so an unchanged run does not even touch that dir.
+	if same_file "$tmp" "$out"; then
+		rm -f "$tmp"
+		return 0
+	fi
+	chmod u+w "$out" 2>/dev/null || true
+	mv -f "$tmp" "$out"
+	# Generated: write-protect so an agent cannot lose an edit here.
+	chmod a-w "$out"
+	# BSD wc pads its count, so trim it.
+	change "wrote $out ($(grep -c '' "$out") lines from $(ls "$RULES"/*.md | wc -l | tr -d ' ') rules)"
+}
+
+# --- skills ----------------------------------------------------------------
+
+# Whether slot $2 was created from source root $1: a symlink into the root, or a
+# copy whose marker names the root. Mirrors made before markers carried a root
+# have an empty marker and belong to the global skills.
+owned_by() {
+	local root=$1 e=$2 owner
+	if [ -L "$e" ]; then
+		case "$(readlink "$e")" in "$root"/*) return 0 ;; esac
+		return 1
+	fi
+	[ -f "$e/$MARKER" ] || return 1
+	owner=$(sed -n 1p "$e/$MARKER")
+	[ "${owner:-$SKILLS}" = "$root" ]
+}
+
+# Content, names and exec bits of a skill tree, so a copy is redone only when
+# its source changed. Each cksum line carries its path, so sorting the lines is
+# enough; xargs -r and sort -z are GNU-only.
+fingerprint() {
+	(
+		cd "$1"
+		find -L . \( -name node_modules -o -name __pycache__ \) -prune -o -type f ! -name "$MARKER" -exec cksum {} + |
+			LC_ALL=C sort
+		find -L . \( -name node_modules -o -name __pycache__ \) -prune -o -type f -perm -u+x ! -name "$MARKER" -print |
+			LC_ALL=C sort
+	) | cksum | cut -d' ' -f1
+}
+
+remove_slot() {
+	if [ -L "$1" ]; then
+		rm -f "$1"
+	else
+		# Mirrors are write-protected, so restore write permission first.
+		chmod -R u+w "$1" 2>/dev/null || true
+		rm -rf "$1"
+	fi
+}
+
+same_skill() {
+	# Without diff the slot is left alone, the safe answer.
+	command -v diff >/dev/null || return 1
+	diff -rq -x node_modules -x __pycache__ -x .gitignore -x .DS_Store -x "$MARKER" "$1" "$2" >/dev/null 2>&1
+}
+
+adopt_slot() {
+	local e=$1 dest
+	if [ -L "$e" ]; then
+		change "adopted $e (was a link to $(readlink "$e"))"
+		rm -f "$e"
+	else
+		dest="$STATE/adopted/$(date +%F)$e"
+		mkdir -p "$(dirname "$dest")"
+		rm -rf "$dest"
+		mv "$e" "$dest"
+		change "adopted $e (old copy kept in $dest)"
+	fi
+}
+
+copy_skill() {
+	local root=$1 n=$2 dst=$3 src="$1/$2" fp tmp pkg
+	fp=$(fingerprint "$src")
+	if [ -f "$dst/$MARKER" ] && [ "$(sed -n 1p "$dst/$MARKER")" = "$root" ] &&
+		[ "$(sed -n 2p "$dst/$MARKER")" = "$fp" ]; then
+		return 0
+	fi
+	# Build beside the skills dir, not in it, so a tool never sees half a skill.
+	tmp="$(dirname "$(dirname "$dst")")/.ai-fan-out-$n.$$"
+	rm -rf "$tmp"
+	cp -aL "$src" "$tmp"
+	find "$tmp" -name __pycache__ -prune -exec rm -rf {} +
+	# Node resolves imports from the real path of a script, so a copy shares the
+	# node_modules that lives beside the canonical source.
+	if [ -e "$src/package.json" ]; then
+		pkg=$(dirname "$(source_of "$src/package.json")")
+		ln -s "$pkg/node_modules" "$tmp/node_modules"
+	fi
+	printf '%s\n%s\n' "$root" "$fp" >"$tmp/$MARKER"
+	[ -e "$dst" ] || [ -L "$dst" ] && remove_slot "$dst"
+	mv "$tmp" "$dst"
+	# Write-protect the mirror. An agent editing here would lose the work on the
+	# next run, so make it fail loudly instead of silently.
+	chmod -R a-w "$dst"
+	change "copied $dst"
+}
+
+# Make tool dir $2 hold exactly skills $4... from source root $1, in mode $3.
+# Touches only slots created from that root; anything else is reported, never
+# overwritten (unless --adopt finds it identical to the canonical skill).
+place_skills() {
+	local root=$1 dir=$2 mode=$3 want e n
+	shift 3
+	want=" $* "
+	mkdir -p "$dir"
+
+	for e in "$dir"/*; do
+		n=${e##*/}
+		owned_by "$root" "$e" || continue
+		if [[ "$want" == *" $n "* ]] && [ -e "$root/$n/SKILL.md" ]; then
+			if [ "$mode" = symlink ] && [ -L "$e" ]; then continue; fi
+			if [ "$mode" = copy ] && [ ! -L "$e" ]; then continue; fi
+		fi
+		remove_slot "$e"
+		change "removed $e"
+	done
+
+	for n in "$@"; do
+		[ -e "$root/$n/SKILL.md" ] || continue
+		e="$dir/$n"
+		if { [ -e "$e" ] || [ -L "$e" ]; } && ! owned_by "$root" "$e"; then
+			if [ "$ADOPT" = 1 ] && same_skill "$root/$n" "$e"; then
+				adopt_slot "$e"
+			elif [ "$ADOPT" = 1 ]; then
+				notice "differs, left in place: $e"
+				continue
+			else
+				notice "not ours, skipped: $e"
+				continue
+			fi
+		fi
+		if [ "$mode" = symlink ]; then
+			[ -L "$e" ] && [ "$(readlink "$e")" = "$root/$n" ] && continue
+			ln -sfn "$root/$n" "$e"
+			change "linked $e"
+		else
+			copy_skill "$root" "$n" "$e"
+		fi
+	done
+}
+
+sync_global_skills() {
+	local entry dir mode names=() s
+	[ -d "$SKILLS" ] || return 0
+	for s in "$SKILLS"/*/; do
+		s=${s%/}
+		names+=("${s##*/}")
+	done
+	for entry in $GLOBAL_TARGETS; do
+		dir=${entry%:*}
+		mode=${entry##*:}
+		[ -d "$(dirname "$dir")" ] || continue
+		# bash 3.2 (macOS /bin/bash) calls an empty array unbound under set -u.
+		place_skills "$SKILLS" "$dir" "$mode" ${names[@]+"${names[@]}"}
+	done
+}
+
+# A map file, without comments or blank lines.
+map_lines() {
+	[ -f "$1" ] || return 0
+	awk '{ sub(/#.*/, "") } NF { $1 = $1; print }' "$1"
+}
+
+# placements: <skill> <dir relative to ~/development>...
+placement_lines() { map_lines "$PLACEMENTS"; }
+
+# The workspace directory for a placements entry on this machine, or nothing.
+resolve_target() {
+	local rel=$1 base
+	if [ -n "${AI_DEV_ROOT:-}" ]; then
+		set -- "$AI_DEV_ROOT"
+	else
+		set -- "$HOME/development"
+	fi
+	for base in "$@"; do
+		if [ -d "$base/$rel" ]; then
+			(cd -P "$base/$rel" && pwd)
+			return 0
+		fi
+	done
+	return 1
+}
+
+# resolve_target, but it speaks up when the miss is suspicious. A workspace absent from this machine
+# is normal and stays silent; several workspaces exist on only one host. A path whose WORKSPACE is
+# here while its sub-directory is not means the map no longer matches the checkout, and silence there
+# is how a whole set of links or excludes goes missing while everything looks fine.
+resolve_or_notice() {
+	local what=$1 rel=$2 target root
+	if target=$(resolve_target "$rel"); then
+		printf '%s\n' "$target"
+		return 0
+	fi
+	case "$rel" in
+	*/*)
+		if root=$(resolve_target "${rel%%/*}"); then
+			notice "$what: $rel is missing in $root"
+		fi
+		;;
+	esac
+	return 1
+}
+
+# Keep generated tool dirs out of any package repo they land in, through the
+# repo's local exclude file, never a tracked .gitignore that teammates would see.
+exclude_in_repo() {
+	local target=$1 dir=$2 top rel file pat
+	top=$(git -C "$target" rev-parse --show-toplevel 2>/dev/null) || return 0
+	rel=${dir#"$top"/}
+	git -C "$top" check-ignore -q "$rel/.ai-fan-out-probe" && return 0
+	pat="/${rel%/skills}/"
+	file=$(git -C "$top" rev-parse --git-path info/exclude)
+	case "$file" in /*) ;; *) file="$top/$file" ;; esac
+	mkdir -p "$(dirname "$file")"
+	printf '%s\n' "$pat" >>"$file"
+	change "excluded $pat in $top"
+}
+
+# Same reasoning as exclude_in_repo, for one file rather than a tool directory.
+exclude_file_in_repo() {
+	local target=$1 path=$2 top rel file
+	top=$(git -C "$target" rev-parse --show-toplevel 2>/dev/null) || return 0
+	rel=${path#"$top"/}
+	git -C "$top" check-ignore -q "$rel" && return 0
+	file=$(git -C "$top" rev-parse --git-path info/exclude)
+	case "$file" in /*) ;; *) file="$top/$file" ;; esac
+	mkdir -p "$(dirname "$file")"
+	printf '/%s\n' "$rel" >>"$file"
+	change "excluded /$rel in $top"
+}
+
+sync_workspace_skills() {
+	local lines rel skill target tool mode dir names visited prev_file
+	local -a rels=()
+	lines=$(placement_lines)
+
+	# Validate the map.
+	while read -r skill rest; do
+		[ -n "$skill" ] || continue
+		if [ ! -e "$WS_SKILLS/$skill/SKILL.md" ]; then notice "placements: $skill has no SKILL.md"; fi
+		if [ -e "$SKILLS/$skill/SKILL.md" ]; then notice "placements: $skill is also a global skill"; fi
+		for rel in $rest; do
+			case "$rel" in
+			/* | *..*) notice "placements: $skill -> $rel rejected (absolute or ..)" ;;
+			*) [[ " ${rels[*]-} " == *" $rel "* ]] || rels+=("$rel") ;;
+			esac
+		done
+	done <<<"$lines"
+	for skill in "$WS_SKILLS"/*/; do
+		skill=${skill%/}
+		skill=${skill##*/}
+		grep -q "^$skill " <<<"$lines" || notice "placements: $skill is in no workspace"
+	done
+
+	visited=$(mktemp)
+	for rel in ${rels[@]+"${rels[@]}"}; do
+		target=$(resolve_target "$rel") || continue
+		names=$(awk -v r="$rel" '{ for (i = 2; i <= NF; i++) if ($i == r) { print $1; break } }' <<<"$lines" |
+			while read -r skill; do if [ -e "$WS_SKILLS/$skill/SKILL.md" ]; then echo "$skill"; fi; done)
+		for tool in $WS_TOOLS; do
+			mode=${tool##*:}
+			tool=${tool%:*}
+			[ -d "$HOME/.$tool" ] || continue
+			dir="$target/.$tool/skills"
+			exclude_in_repo "$target" "$dir"
+			# shellcheck disable=SC2086
+			place_skills "$WS_SKILLS" "$dir" "$mode" $names
+			echo "$dir" >>"$visited"
+		done
+	done
+
+	# A tool dir that left the map still holds our slots; empty it.
+	prev_file="$STATE/tool-dirs"
+	if [ -f "$prev_file" ]; then
+		while read -r dir; do
+			[ -d "$dir" ] || continue
+			grep -qxF "$dir" "$visited" && continue
+			case "$dir" in */.codex/skills) mode=copy ;; *) mode=symlink ;; esac
+			place_skills "$WS_SKILLS" "$dir" "$mode"
+			rmdir "$dir" "$(dirname "$dir")" 2>/dev/null || true
+		done <"$prev_file"
+	fi
+	sort -u "$visited" >"$prev_file"
+	rm -f "$visited"
+}
+
+# links: <skill> <file at the skill root> <dir relative to ~/development>. The file is
+# symlinked into that directory, so the canonical copy IS the live file and cannot drift
+# from a backup. A script invoked through such a link still resolves its own directory to
+# the destination, because each one reads $0 rather than its resolved path. A tool that
+# must find the file at a fixed path inside a package is the reason this exists.
+sync_workspace_links() {
+	local lines skill file rel extra target dest src visited prev_file
+	lines=$(map_lines "$LINKS")
+	visited=$(mktemp)
+
+	while read -r skill file rel extra; do
+		[ -n "$skill" ] || continue
+		if [ -z "$rel" ] || [ -n "$extra" ]; then
+			notice "links: '$skill $file $rel $extra' is not <skill> <file> <dir>"
+			continue
+		fi
+		case "$file" in
+		/* | *..* | */*)
+			notice "links: $skill -> $file rejected (must be a bare name at the skill root)"
+			continue
+			;;
+		esac
+		case "$rel" in
+		/* | *..*)
+			notice "links: $skill -> $file $rel rejected (absolute or ..)"
+			continue
+			;;
+		esac
+		src="$WS_SKILLS/$skill/$file"
+		if [ ! -e "$src" ]; then
+			notice "links: $skill has no $file"
+			continue
+		fi
+		target=$(resolve_or_notice links "$rel") || continue
+		dest="$target/$file"
+		echo "$dest" >>"$visited"
+		if { [ -e "$dest" ] || [ -L "$dest" ]; } && ! owned_by "$WS_SKILLS" "$dest"; then
+			if [ "$ADOPT" = 1 ] && same_file "$src" "$dest"; then
+				adopt_slot "$dest"
+			elif [ "$ADOPT" = 1 ]; then
+				notice "differs, left in place: $dest"
+				continue
+			else
+				notice "not ours, skipped: $dest"
+				continue
+			fi
+		fi
+		# Only once the slot is ours: excluding a file we refuse to touch would hide the
+		# user's own file from their git status.
+		exclude_file_in_repo "$target" "$dest"
+		[ -L "$dest" ] && [ "$(readlink "$dest")" = "$src" ] && continue
+		ln -sfn "$src" "$dest"
+		change "linked $dest"
+	done <<<"$lines"
+
+	# A link the map no longer names is ours to remove, and only ours.
+	prev_file="$STATE/links"
+	if [ -f "$prev_file" ]; then
+		while read -r dest; do
+			[ -L "$dest" ] || continue
+			grep -qxF "$dest" "$visited" && continue
+			owned_by "$WS_SKILLS" "$dest" || continue
+			rm -f "$dest"
+			change "removed $dest"
+		done <"$prev_file"
+	fi
+	sort -u "$visited" >"$prev_file"
+	rm -f "$visited"
+}
+
+# excludes: <pattern> <dir relative to ~/development>... Each pattern is appended to that repo's
+# .git/info/exclude when absent. This covers paths the local tooling GENERATES rather than ones we
+# place: a session cookie, a generated config, a decoded payload. The links map cannot name them, and
+# .git/info/exclude is per-clone and never travels, so a fresh clone would otherwise show a live
+# secret as untracked in a repo other teams read. Patterns, not literals, so a region added later
+# needs no edit here.
+#
+# Lines are never pruned. This file is also edited by hand, and dropping a line we did not add would
+# unhide somebody else's local work.
+sync_workspace_excludes() {
+	local lines pattern rest rel target top file
+	lines=$(map_lines "$EXCLUDES")
+
+	while read -r pattern rest; do
+		[ -n "$pattern" ] || continue
+		case "$pattern" in
+		*..*)
+			notice "excludes: $pattern rejected (..)"
+			continue
+			;;
+		esac
+		if [ -z "$rest" ]; then
+			notice "excludes: $pattern names no workspace"
+			continue
+		fi
+		for rel in $rest; do
+			case "$rel" in
+			/* | *..*)
+				notice "excludes: $pattern -> $rel rejected (absolute or ..)"
+				continue
+				;;
+			esac
+			target=$(resolve_or_notice excludes "$rel") || continue
+			top=$(git -C "$target" rev-parse --show-toplevel 2>/dev/null) || continue
+			file=$(git -C "$top" rev-parse --git-path info/exclude)
+			case "$file" in /*) ;; *) file="$top/$file" ;; esac
+			# An exact line match, because a pattern matching nothing yet cannot be tested with
+			# git check-ignore the way exclude_in_repo tests a concrete path.
+			grep -qxF "$pattern" "$file" 2>/dev/null && continue
+			mkdir -p "$(dirname "$file")"
+			printf '%s\n' "$pattern" >>"$file"
+			change "excluded $pattern in $top"
+		done
+	done <<<"$lines"
+}
+
+install_deps() {
+	local pkg dir npm=(npm)
+	# A non-interactive shell has no mise activation, so npm may only be in mise.
+	if ! command -v npm >/dev/null && command -v mise >/dev/null; then
+		npm=(mise exec node -- npm)
+	fi
+	for pkg in "$WS_SKILLS"/*/package.json "$SKILLS"/*/package.json; do
+		dir=$(dirname "$(source_of "$pkg")")
+		[ -d "$dir/node_modules" ] && continue
+		echo "fan-out: npm install in $dir"
+		(cd "$dir" && "${npm[@]}" install --no-audit --no-fund --no-package-lock)
+	done
+	echo "fan-out: if a skill drives a browser, run: npx playwright install chromium"
+}
+
+report() {
+	local prev="$STATE/notices"
+	if [ "$QUIET" = 0 ] || ! same_file "$REPORT" "$prev"; then
+		cat "$REPORT"
+	fi
+	cp "$REPORT" "$prev"
+	[ "$QUIET" = 1 ] || echo "fan-out: done, $CHANGES change(s)"
+}
+
+codex_agents
+sync_global_skills
+sync_workspace_skills
+sync_workspace_links
+sync_workspace_excludes
+[ "$DEPS" = 0 ] || install_deps
+report

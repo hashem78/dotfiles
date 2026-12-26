@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Fan the canonical AI rules and skills out to claude and codex, and the
+# workspace skills out to their workspaces. The work lives in ai-fan-out, which
+# dotfiles-sync also runs on every pull.
+#
+# Re-runs whenever any file under rules/, skills/ or workspace-skills/ changes,
+# including scripts and exec bits, or ai-fan-out itself, via the hash below.
+# tree: {{ output "sh" "-c" "cd \"$0\" && { find dot_config/ai/rules dot_config/ai/skills dot_config/ai/workspace-skills dot_local/scripts/ai-fan-out \\( -name node_modules -o -name __pycache__ \\) -prune -o -type f -exec cksum {} + ; find dot_config/ai/skills dot_config/ai/workspace-skills \\( -name node_modules -o -name __pycache__ \\) -prune -o -type f -perm -u+x -print ; } 2>/dev/null | LC_ALL=C sort | cksum" .chezmoi.sourceDir | trim }}
+set -euo pipefail
+
+FAN_OUT="$HOME/.local/scripts/ai-fan-out"
+[ -x "$FAN_OUT" ] || { echo "fan-out: $FAN_OUT missing, skipping"; exit 0; }
+exec "$FAN_OUT"
