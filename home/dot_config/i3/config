@@ -17,7 +17,7 @@ exec_always --no-startup-id setxkbmap -layout us,ara -option '' -option grp:win_
 exec_always --no-startup-id for id in $(xinput list --id-only); do xinput set-prop "$id" 'libinput Tapping Enabled' 1; xinput set-prop "$id" 'libinput Natural Scrolling Enabled' 1; done 2>/dev/null
 
 bindsym $mod+Return exec ~/.local/bin/kitty
-bindsym $mod+space exec --no-startup-id i3-dmenu-desktop
+bindsym $mod+space exec --no-startup-id rofi -show drun
 bindsym $mod+Shift+q kill
 
 bindsym $mod+h focus left

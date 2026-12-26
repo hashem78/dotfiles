@@ -1,0 +1,86 @@
+/* A Spotlight-style launcher in Catppuccin Mocha. */
+configuration {
+	show-icons: true;
+	icon-theme: "Yaru";
+	display-drun: "";
+	drun-display-format: "{name}";
+	matching: "fuzzy";
+	sort: true;
+	sorting-method: "fzf";
+}
+
+* {
+	font: "Ubuntu Sans 14";
+	background-color: transparent;
+	text-color: #cdd6f4;
+}
+
+window {
+	/* No compositor runs, so the rounded corners need a screenshot behind them. */
+	transparency: "screenshot";
+	location: north;
+	anchor: north;
+	y-offset: 18%;
+	width: 640px;
+}
+
+mainbox {
+	background-color: #1e1e2e;
+	border: 1px;
+	border-color: #45475a;
+	border-radius: 14px;
+	children: [ inputbar, listview ];
+}
+
+inputbar {
+	padding: 16px 20px;
+	spacing: 12px;
+	children: [ prompt, entry ];
+}
+
+prompt {
+	enabled: false;
+}
+
+entry {
+	font: "Ubuntu Sans 20";
+	text-color: #ffffff;
+	cursor-color: #89b4fa;
+	placeholder: "Search";
+	placeholder-color: #9399b2;
+}
+
+listview {
+	lines: 6;
+	fixed-height: false;
+	scrollbar: false;
+	padding: 0px 8px 8px 8px;
+	spacing: 2px;
+}
+
+element {
+	padding: 8px 12px;
+	spacing: 12px;
+	border-radius: 8px;
+}
+
+/* rofi's default theme colours rows by state, so every state is set here. */
+element normal.normal, element normal.active, element normal.urgent,
+element alternate.normal, element alternate.active, element alternate.urgent {
+	background-color: transparent;
+	text-color: #cdd6f4;
+}
+
+element selected.normal, element selected.active, element selected.urgent {
+	background-color: #89b4fa;
+	text-color: #1e1e2e;
+}
+
+element-icon {
+	size: 28px;
+}
+
+element-text {
+	vertical-align: 0.5;
+	text-color: inherit;
+}

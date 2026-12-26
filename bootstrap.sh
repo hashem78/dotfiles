@@ -77,7 +77,7 @@ APT_PACKAGES=(
 # A machine with a desktop also gets the i3 session. A server has no xsessions directory.
 if [ -d /usr/share/xsessions ]; then
 	APT_PACKAGES+=(
-		i3 dex xss-lock lxpolkit dunst maim brightnessctl xdotool numlockx
+		i3 dex xss-lock lxpolkit dunst maim brightnessctl xdotool numlockx rofi
 		network-manager-gnome pulseaudio-utils xinput x11-xkb-utils
 	)
 fi
