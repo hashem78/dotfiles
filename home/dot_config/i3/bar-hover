@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# i3bar has no hover reveal: show the hidden bar while the pointer is at the bottom edge.
+read -r _ height < <(xdotool getdisplaygeometry)
+shown=
+while sleep 0.2; do
+	location=$(xdotool getmouselocation --shell) || exit
+	eval "$location"
+	if [ -z "$shown" ] && [ "$Y" -ge $((height - 2)) ]; then
+		i3-msg -q bar hidden_state show && shown=1
+	# Stay open while the pointer is on the bar.
+	elif [ -n "$shown" ] && [ "$Y" -lt $((height - 30)) ]; then
+		i3-msg -q bar hidden_state hide && shown=
+	fi
+done

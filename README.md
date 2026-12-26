@@ -15,7 +15,7 @@ It asks for the sudo password once, at the start, and then runs alone. At the en
 
 `install.sh` clones this repository to `~/dotfiles` and starts `bootstrap.sh`, which:
 
-- installs the system packages, makes zsh the login shell, and keeps user services running after logout;
+- installs the system packages (with i3 where there is a desktop), makes zsh the login shell, and keeps user services running after logout;
 - installs every tool in `mise/config.toml` at its pinned version, with the checksum from `mise/mise.lock`;
 - copies any file it is about to replace to `~/.local/state/dotfiles-backup/`, then links the dotfiles;
 - installs the newest kitty, with its launcher entry, and the font;

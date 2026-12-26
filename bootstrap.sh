@@ -74,6 +74,13 @@ APT_PACKAGES=(
 	fontconfig imagemagick
 	xclip wl-clipboard  # Neovim, tmux-yank and image paste in Claude Code
 )
+# A machine with a desktop also gets the i3 session. A server has no xsessions directory.
+if [ -d /usr/share/xsessions ]; then
+	APT_PACKAGES+=(
+		i3 dex xss-lock lxpolkit dunst maim brightnessctl xdotool numlockx
+		network-manager-gnome pulseaudio-utils xinput x11-xkb-utils
+	)
+fi
 BREW_PACKAGES=(git zsh tmux starship eza ffmpeg imagemagick git-lfs)
 
 apt_get() {
@@ -123,6 +130,14 @@ enable_linger() {
 	can_sudo || return 1
 	log "keeping user services running after logout"
 	as_root loginctl enable-linger "$(id -un)"
+}
+
+# brightnessctl writes the backlight file, which belongs to the video group.
+allow_backlight() {
+	[ "$OS" = Linux ] && [ -d /usr/share/xsessions ] || return 0
+	case " $(id -nG "$(id -un)") " in *" video "*) return ;; esac
+	can_sudo || return 1
+	as_root usermod -aG video "$(id -un)"
 }
 
 # --- pinned tools ----------------------------------------------------------
@@ -435,6 +450,7 @@ main() {
 	step "system packages" install_system_packages
 	step "login shell" set_login_shell
 	step "user services" enable_linger
+	step "brightness keys" allow_backlight
 	step "mise" install_mise
 	step "pinned tools" install_tools
 	step "dotfiles" apply_dotfiles

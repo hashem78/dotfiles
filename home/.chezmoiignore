@@ -12,6 +12,7 @@
 # Each OS gets only its own scheduler and app config.
 {{ if ne .chezmoi.os "linux" }}
 .config/systemd
+.config/i3
 .config/kitty/linux.conf
 {{ end }}
 {{ if ne .chezmoi.os "darwin" }}
