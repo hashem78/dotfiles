@@ -85,7 +85,7 @@ bindsym --release Shift+Print exec --no-startup-id maim -s | xclip -selection cl
 exec --no-startup-id bash ~/.config/i3/bar-hover
 
 bar {
-	status_command i3status
+	status_command python3 ~/.config/i3/status
 	# Hidden until Super is held, or the pointer touches the bottom edge (bar-hover).
 	mode hide
 	hidden_state hide

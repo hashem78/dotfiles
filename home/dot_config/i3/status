@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+# i3status cannot show the keyboard layout, so this adds it as a last block.
+import ctypes
+import json
+import pathlib
+import select
+import subprocess
+
+# Same order as the setxkbmap line in config.
+LABELS = ("EN", "AR")
+XKB_USE_CORE_KEYBOARD = 0x100
+
+x11 = ctypes.CDLL("libX11.so.6")
+x11.XOpenDisplay.restype = ctypes.c_void_p
+x11.XkbGetState.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p]
+display = x11.XOpenDisplay(None)
+
+
+def layout():
+    state = ctypes.create_string_buffer(32)
+    x11.XkbGetState(display, XKB_USE_CORE_KEYBOARD, state)
+    return LABELS[state.raw[0]]
+
+
+config = pathlib.Path(__file__).with_name("i3status.conf")
+status = subprocess.Popen(["i3status", "-c", config], stdout=subprocess.PIPE, bufsize=0)
+# The protocol header and the opening bracket of the endless array.
+for _ in range(2):
+    print(status.stdout.readline().decode(), end="", flush=True)
+
+blocks, shown, comma = None, None, ""
+while True:
+    fresh = select.select([status.stdout], [], [], 0.3)[0]
+    if fresh:
+        line = status.stdout.readline()
+        if not line:
+            break
+        blocks = json.loads(line.lstrip(b","))
+    current = layout()
+    if blocks is not None and (fresh or current != shown):
+        print(comma + json.dumps([*blocks, {"name": "layout", "full_text": current}]), flush=True)
+        shown, comma = current, ","
